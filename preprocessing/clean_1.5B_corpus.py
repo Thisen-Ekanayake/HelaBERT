@@ -117,6 +117,102 @@ def split_long(line, max_words):
 
 
 # ---- record iteration ----------------------------------------------------------------------------
+# ---- B-specific post-cleaning (after the shared clean_data_txt repairs) -----------------------------
+# one-syllable token: consonant/independent vowel [+ ZWJ conjunct] + up to two signs
+SYL_RE   = re.compile(r"^[\u0d85-\u0dc6](?:\u0dca\u200d[\u0d9a-\u0dc6])?[\u0dca\u0dcf-\u0ddf\u0df2\u0df3\u0d82\u0d83]{0,2}$")
+SIN_TOK  = re.compile("[\u0d80-\u0dff\u200d]+")
+ELL      = r"(?:\.{2,}|…+)"
+ELL_END  = re.compile(rf"(?<=[\u0d80-\u0dff\u200d0-9])\s*{ELL}(?=[\"'”’)]*\s*$)")
+ELL_MID  = re.compile(rf"(?<=[\u0d80-\u0dff\u200d0-9])\s*{ELL}\s*(?=[\u0d80-\u0dff0-9\"'“‘(])")
+ELL_PUNC = re.compile(rf"\s*{ELL}\s*(?=[?!,:;])")
+ELL_ANY  = re.compile(rf"\s*{ELL}\s*")
+TERMINAL = (".", "?", "!", '"', "”", "'", "’", ")")
+# a stray syllable is only *deleted* (when it cannot be merged) if it can never be a word on its own:
+# bare consonant (ග, ස), consonant + virama (ස්, ම්), or an invalid sign sequence (මෙි). Others (තෝ, ලු) are kept.
+NEVER_WORD = re.compile(r"^[\u0d9a-\u0dc6](?:\u0dca)?$|[\u0dcf-\u0ddf\u0df2\u0df3]{2}")
+STRAY: set = set()
+SP = None
+
+
+def fix_ellipsis(s):
+    s2 = ELL_PUNC.sub("", s)                    # ellipsis glued to other punctuation (..? ..!) -> just that punctuation
+    s2 = ELL_END.sub(".", s2)                   # trailing ellipsis after a word -> full stop
+    s2 = ELL_MID.sub(". ", s2)                  # ellipsis between words -> sentence break
+    s2 = ELL_ANY.sub(" ", s2)                   # anything left (after ?/!, at line start) -> removed
+    s2 = re.sub(r"([?!])\s*\.", r"\1", s2)
+    return C.WS.sub(" ", s2).strip()
+
+
+def fix_stray(toks, st):
+    """Merge a stray syllable into its neighbours when the joined word is attested, else drop it."""
+    out, i = [], 0
+    while i < len(toks):
+        if toks[i] not in STRAY:
+            out.append(toks[i]); i += 1; continue
+        best = None
+        for a in range(max(0, i - 3), i + 1):
+            if i - a > len(out):
+                continue
+            left = out[len(out) - (i - a):] if a < i else []
+            for b in range(i + 1, min(len(toks), i + 4) + 1):
+                parts = left + toks[i:b]
+                if len(parts) < 2 or not all(SIN_TOK.fullmatch(p) for p in parts):
+                    continue
+                m = "".join(parts); fm = C.W.get(m, 0)
+                if fm < 50:
+                    continue
+                solid = [C.W.get(p, 0) for p in parts if p not in STRAY]
+                if solid and fm < 0.05 * max(solid):       # never swallow a far more common word (මේ ස -> මේස)
+                    continue
+                if best is None or fm * len(parts) > best[0]:
+                    best = (fm * len(parts), a, b, m)
+        if best:
+            _, a, b, m = best
+            if a < i:
+                del out[len(out) - (i - a):]
+            out.append(m); i = b; st["stray syllable merged"] += 1
+        elif NEVER_WORD.search(toks[i]):
+            i += 1; st["stray syllable removed"] += 1     # drop the fragment
+        else:
+            out.append(toks[i]); i += 1; st["stray syllable kept (possible word)"] += 1
+    return out
+
+
+def post_b(c, st, ex, rng):
+    c0 = c
+    c = fix_ellipsis(c)
+    if c != c0:
+        st["ellipsis normalised"] += 1
+        if rng.random() * 4000 < 1 and len(ex.setdefault("ellipsis normalised", [])) < 12:
+            ex["ellipsis normalised"].append((c0, c))
+    toks = c.split(" ")
+    n_stray = sum(t in STRAY and bool(NEVER_WORD.search(t)) for t in toks)
+    if n_stray >= 3:
+        return None, "broken spacing (>= 3 stray syllables)"
+    if any(t in STRAY for t in toks):
+        c1 = " ".join(fix_stray(toks, st))
+        if rng.random() * 1000 < 1 and len(ex.setdefault("stray syllable merged/removed", [])) < 12:
+            ex["stray syllable merged/removed"].append((c, c1))
+        c = c1
+    words = c.split()
+    if len(words) < C.MIN_WORDS:
+        return None, f"too short after cleaning (< {C.MIN_WORDS} words)"
+    if len(words) < ARGS.headline_max_words and not c.endswith(TERMINAL):
+        return None, f"headline / caption (< {ARGS.headline_max_words} words, no final punctuation)"
+    if SP is not None and len(SP.encode(c)) < ARGS.min_tokens:
+        return None, f"too few tokens (< {ARGS.min_tokens})"
+    return c, None
+
+
+def syl_count_chunk(task):
+    path, s, e = task
+    c, n = Counter(), 0
+    for l in C.read_chunk(path, s, e):
+        n += 1
+        c.update(t for t in l.split() if SYL_RE.match(t))
+    return c, n
+
+
 PATH = None
 ARGS = None
 EXCLUDE: set = set()
@@ -179,15 +275,17 @@ def doc_lines(src, text, st):
 def pass1(task):
     """Word counts per source; conjunct-site words are kept separate so ZWJ-stripped sources can be excluded."""
     i, s, e = task
-    plain, site = Counter(), defaultdict(Counter)
+    plain, site, syl, n = Counter(), defaultdict(Counter), Counter(), 0
     for src, text in iter_docs(s, e):
         for line in doc_lines(src, text, Counter()):
-            for w in C.WORD_RE.findall(C.normalize_chars(line)):
+            line = C.normalize_chars(line); n += 1
+            syl.update(t for t in line.split() if SYL_RE.match(t))
+            for w in C.WORD_RE.findall(line):
                 if C.SITE_RE.search(w):
                     site[src][w] += 1
                 else:
                     plain[w] += 1
-    return plain, dict(site)
+    return plain, dict(site), syl, n
 
 
 def pass2(task):
@@ -213,6 +311,12 @@ def pass2(task):
                 if len(drop_ex[why]) < 6 and rng.random() < 0.002:
                     drop_ex[why].append(f"[{src}] {line}")
                 continue
+            c, why = post_b(c, st, ex, rng)
+            if c is None:
+                drops[why] += 1; by_src[src]["dropped"] += 1
+                if len(drop_ex[why]) < 6 and rng.random() < 0.01:
+                    drop_ex[why].append(f"[{src}] {line}")
+                continue
             out.append(c); keys.append(C.norm_key(c)); srcs.append(src)
     return i, out, keys, srcs, st, ex, drops, dict(drop_ex), {k: dict(v) for k, v in by_src.items()}
 
@@ -233,6 +337,15 @@ def main():
     ap.add_argument("--max-words", type=int, default=150, help="split longer lines at sentence boundaries")
     ap.add_argument("--min-zwj-rate", type=float, default=0.2,
                     help="a source votes on ZWJ spellings only if >= this share of its conjunct words carry a ZWJ")
+    ap.add_argument("--min-words", type=int, default=5)
+    ap.add_argument("--min-tokens", type=int, default=5, help="minimum HelaBERT SentencePiece tokens per line")
+    ap.add_argument("--headline-max-words", type=int, default=8,
+                    help="lines shorter than this without sentence-final punctuation are dropped (headlines, captions, menus)")
+    ap.add_argument("--stray-reference", default="data/data_clean.txt",
+                    help="corpus defining the normal rate of standalone one-syllable tokens (read only)")
+    ap.add_argument("--stray-ratio", type=float, default=3.0, help="syllable is stray if its standalone rate is >= this x the reference rate")
+    ap.add_argument("--stray-min-count", type=int, default=200)
+    ap.add_argument("--tokenizer", default="tokenizer/unigram_32000_0.9995.model")
     ap.add_argument("--extra-lexicon", default="/ml/Datasets/UltraChat/data/sinhala_lexicon.pkl")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--chunk-mb", type=int, default=64)
@@ -247,10 +360,10 @@ def main():
     T0 = time.time()
 
     # pass 1: lexicon from this corpus (after corpus-specific pre-cleaning)
-    words, site = Counter(), defaultdict(Counter)
+    words, site, syl_b, n_b = Counter(), defaultdict(Counter), Counter(), 0
     with ctx.Pool(ARGS.workers) as pool:
-        for k, (wc, sc) in enumerate(pool.imap_unordered(pass1, tasks), 1):
-            words.update(wc)
+        for k, (wc, sc, sy, n) in enumerate(pool.imap_unordered(pass1, tasks), 1):
+            words.update(wc); syl_b.update(sy); n_b += n
             for src, c in sc.items():
                 site[src].update(c)
             print(f"\rpass 1: {k}/{len(tasks)}", end="", file=sys.stderr)
@@ -273,6 +386,22 @@ def main():
     C.W = dict(words); del words
     C.ZWJ_CLUSTERS = C.build_clusters(C.W)
     C.BOILER = set()                      # within-corpus repeats are handled by dedup
+    C.MIN_WORDS = ARGS.min_words
+
+    global STRAY, SP
+    if ARGS.stray_reference and os.path.exists(ARGS.stray_reference):
+        rs = os.path.getsize(ARGS.stray_reference); rb = list(range(0, rs, 64 << 20)) + [rs]
+        syl_a, n_a = Counter(), 0
+        with ctx.Pool(ARGS.workers) as pool:
+            for c, n in pool.imap_unordered(syl_count_chunk, [(ARGS.stray_reference, x, y) for x, y in zip(rb[:-1], rb[1:])]):
+                syl_a.update(c); n_a += n
+        STRAY = {t for t, n in syl_b.items()
+                 if n >= ARGS.stray_min_count and n / n_b >= ARGS.stray_ratio * (syl_a.get(t, 0) + 1) / n_a}
+        print(f"stray syllables ({len(STRAY)}, >= {ARGS.stray_ratio}x the rate in {ARGS.stray_reference}): "
+              + " ".join(sorted(STRAY, key=lambda t: -syl_b[t])[:40]), file=sys.stderr)
+    if ARGS.tokenizer and os.path.exists(ARGS.tokenizer):
+        import sentencepiece as spm
+        SP = spm.SentencePieceProcessor(model_file=ARGS.tokenizer)
 
     seen, excl = set(), set()
     if ARGS.exclude:
@@ -323,7 +452,8 @@ def main():
              "per_source": {s: dict(by_src[s]) for s in SOURCES}, "dropped": dict(drops.most_common()),
              "line_fixes": dict(st.most_common()), "seconds": round(time.time() - T0),
              "params": {"max_latin": ARGS.max_latin, "max_words": ARGS.max_words, "min_zwj_rate": ARGS.min_zwj_rate},
-             "zwj_rate_by_source": zwj_rate, "zwj_voters": voters}
+             "zwj_rate_by_source": zwj_rate, "zwj_voters": voters,
+             "stray_syllables": sorted(STRAY, key=lambda t: -syl_b[t])}
     with open(ARGS.output + ".stats.json", "w", encoding="utf-8") as f:
         json.dump(stats, f, ensure_ascii=False, indent=1)
 
