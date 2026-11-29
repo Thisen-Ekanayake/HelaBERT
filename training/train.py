@@ -22,14 +22,21 @@ import os
 import shutil
 import sys
 
-import numpy as np
-import torch
-from transformers import BertConfig, BertForMaskedLM, Trainer, TrainingArguments, set_seed
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the HelaBERT_Analysis venv has a broken tensorflow/keras install; keep transformers on PyTorch only
+os.environ.setdefault("USE_TF", "0")
+try:  # WANDB_API_KEY etc. from <repo>/.env (gitignored)
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(ROOT, ".env"))
+except ImportError:
+    pass
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+from transformers import BertConfig, BertForMaskedLM, Trainer, TrainingArguments, set_seed  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from data import MLMCollator, PackedWindows, TokenInfo, load_meta  # noqa: E402
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def parse_args():
@@ -61,7 +68,9 @@ def parse_args():
     p("--save-steps", type=int, default=500)
     p("--save-total-limit", type=int, default=3)
     p("--logging-steps", type=int, default=25)
-    p("--wandb", action="store_true", help="log to Weights & Biases")
+    p("--wandb", action=argparse.BooleanOptionalAction, default=True,
+      help="log to Weights & Biases (needs WANDB_API_KEY, e.g. in .env); --no-wandb to turn off")
+    p("--wandb-project", default="helabert")
     p("--run-name", default="helabert_base")
     # system
     p("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
@@ -83,6 +92,11 @@ def mlm_accuracy(eval_pred):
 
 def main():
     a = parse_args()
+    if a.wandb:
+        if not os.environ.get("WANDB_API_KEY"):
+            raise SystemExit("--wandb needs WANDB_API_KEY (in the environment or .env), or pass --no-wandb")
+        os.environ.setdefault("WANDB_PROJECT", a.wandb_project)
+        os.environ.setdefault("WANDB_LOG_MODEL", "false")  # checkpoints stay local
     set_seed(a.seed)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
@@ -130,7 +144,8 @@ def main():
         logging_strategy="steps", logging_steps=a.logging_steps, logging_first_step=True,
         report_to=["wandb"] if a.wandb else [],
         dataloader_num_workers=a.workers, dataloader_pin_memory=True, dataloader_drop_last=True,
-        dataloader_persistent_workers=a.workers > 0,
+        # not persistent: with it, Trainer reuses the cached val dataloader for evaluate(test_ds)
+        dataloader_persistent_workers=False,
         remove_unused_columns=False, prediction_loss_only=False,
     )
     trainer = Trainer(
@@ -144,6 +159,9 @@ def main():
                    "train_windows": len(train_ds), "tokenizer_md5": tok_md5}, f, indent=1)
 
     trainer.train(resume_from_checkpoint=True if a.resume else None)
+    if torch.cuda.is_available():
+        print(f"peak GPU memory: {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB allocated, "
+              f"{torch.cuda.max_memory_reserved() / 2**30:.2f} GiB reserved")
 
     final = os.path.join(a.output_dir, "final")
     trainer.save_model(final)
