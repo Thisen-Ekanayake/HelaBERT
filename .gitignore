@@ -20,6 +20,8 @@ wandb/
 *.csv
 *.tar.*
 *.tar
+*.pdf
+*.md
 
 !requirements.txt
 !bert_config.json
