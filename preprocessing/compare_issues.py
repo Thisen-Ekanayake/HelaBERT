@@ -16,6 +16,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("before"); ap.add_argument("after")
     ap.add_argument("--stats", default=None)
+    ap.add_argument("--notes", default=None, help="markdown file inserted after the issue table (hand-written interpretation)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     B, A = json.load(open(a.before, encoding="utf-8")), json.load(open(a.after, encoding="utf-8"))
@@ -57,6 +58,8 @@ def main():
         ch = f"{pct(y - x, x):+.1f}%" if x else "n/a"
         w(f"| {k} | {x:,} ({pct(x, nb):.2f}%) | {y:,} ({pct(y, na):.2f}%) | {ch} |")
 
+    if a.notes:
+        w("\n" + open(a.notes, encoding="utf-8").read().strip() + "\n")
     if S:
         w(f"\n## What the cleaner did\n\n{S['lines_in']:,} lines in → **{S['lines_out']:,} lines out** "
           f"({pct(S['lines_in'] - S['lines_out'], S['lines_in']):.2f}% removed), {S.get('seconds', 0)} s.\n")

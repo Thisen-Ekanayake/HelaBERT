@@ -48,6 +48,8 @@ VOWEL = "ා-ෟෲෳ"                 # dependent vowel signs (no virama)
 INVISIBLE_RE   = re.compile("[​﻿⁠­‎‏‪-‮‌" + UNASSIGNED + "]")
 # Legacy converter order: C [vowel] ZWJ ් ZWJ X  ->  C ් ZWJ X [vowel]   (ශී‍්‍ර -> ශ්‍රී, කි‍්‍රකට් -> ක්‍රිකට්, ප‍්‍ර -> ප්‍ර)
 LEGACY_CONJ    = re.compile(f"([{CONS}])([{VOWEL}]?)‍්‍?([{CONS}])")
+# Same converter order without any ZWJ: C vowel ් ර/ය -> C ් ZWJ ර/ය vowel  (කි්රයා -> ක්‍රියා, ස්පේ්ර -> ස්ප්‍රේ)
+LEGACY_CONJ2   = re.compile(f"([{CONS}])([{VOWEL}])්([රය])")
 ZWJ_BEFORE_HAL = re.compile("‍+්")                         # leftover ZWJ ්  ->  ්
 MULTI_ZWJ      = re.compile("‍{2,}")
 STRAY_ZWJ      = re.compile("(?<!්)‍")                     # ZWJ not after ්
@@ -59,6 +61,7 @@ def normalize_chars(line: str, st: Counter | None = None) -> str:
     s = unicodedata.normalize("NFC", line)
     for name, rx, rep in (("invisible/unassigned removed", INVISIBLE_RE, ""),
                           ("ZWJ-before-virama reordered", LEGACY_CONJ, "\\1\u0dca\u200d\\3\\2"),
+                          ("ZWJ-before-virama reordered", LEGACY_CONJ2, "\\1\u0dca\u200d\\3\\2"),
                           ("ZWJ-before-virama reordered", ZWJ_BEFORE_HAL, HAL),
                           ("stray ZWJ removed", MULTI_ZWJ, ZWJ),
                           ("stray ZWJ removed", STRAY_ZWJ, ""),
