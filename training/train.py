@@ -85,7 +85,8 @@ def parse_args():
     p("--compile", action="store_true", help="torch.compile the model")
     p("--workers", type=int, default=4)
     p("--seed", type=int, default=42)
-    p("--resume", action="store_true")
+    p("--resume", nargs="?", const=True, default=None, metavar="CHECKPOINT",
+      help="continue from the last checkpoint in --output-dir, or from the given checkpoint dir")
     p("--max-train-windows", type=int, default=0, help="debug: use only the first N train windows")
     p("--skip-test", action="store_true", help="don't evaluate on test.bin at the end")
     return ap.parse_args()
@@ -211,7 +212,7 @@ def main():
         json.dump({**vars(a), "total_steps": total_steps, "warmup_steps": warmup, "seq_len": seq_len,
                    "train_windows": len(train_ds), "tokenizer_md5": tok_md5}, f, indent=1)
 
-    trainer.train(resume_from_checkpoint=True if a.resume else None)
+    trainer.train(resume_from_checkpoint=a.resume)
     if torch.cuda.is_available():
         print(f"peak GPU memory: {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB allocated, "
               f"{torch.cuda.max_memory_reserved() / 2**30:.2f} GiB reserved")
