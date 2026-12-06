@@ -47,7 +47,7 @@ if [[ "$1" == "--inner" ]]; then
     done
 
     ckpt="$(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -V | while read -r c; do
-        [[ -f "$c/trainer_state.json" ]] && echo "$c"; done | tail -1)"
+        if [[ -f "$c/trainer_state.json" ]]; then echo "$c"; fi; done | tail -1 || true)"
     if [[ ! -f "$OUT/wandb_run_id" ]]; then
         .venv/bin/python -c "import wandb; print(wandb.util.generate_id())" > "$OUT/wandb_run_id"
     fi
