@@ -13,6 +13,7 @@ Run with the HelaBERT_Analysis venv (torch, transformers):
   $PY training/train.py                       # full run with the defaults
   $PY training/train.py --max-steps 20 --eval-windows 64 --output-dir bert_checkpoints/smoke   # smoke test
   $PY training/train.py --resume              # continue from the last checkpoint in --output-dir
+  $PY training/train.py --epochs 20 --epoch-upload gdrive:HelaBERT/checkpoints   # + every epoch's checkpoint to Drive
 """
 import argparse
 import hashlib
@@ -20,6 +21,7 @@ import json
 import math
 import os
 import shutil
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +35,8 @@ except ImportError:
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
-from transformers import BertConfig, BertForMaskedLM, Trainer, TrainingArguments, set_seed  # noqa: E402
+from transformers import (BertConfig, BertForMaskedLM, Trainer, TrainerCallback, TrainingArguments,  # noqa: E402
+                          set_seed)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from data import MLMCollator, PackedWindows, TokenInfo, load_meta  # noqa: E402
@@ -70,6 +73,10 @@ def parse_args():
     p("--logging-steps", type=int, default=25)
     p("--wandb", action=argparse.BooleanOptionalAction, default=True,
       help="log to Weights & Biases (needs WANDB_API_KEY, e.g. in .env); --no-wandb to turn off")
+    p("--epoch-upload", default="", metavar="REMOTE:PATH",
+      help="save a full checkpoint at the end of every epoch and upload it with rclone to REMOTE:PATH/epoch-NN "
+           "(e.g. gdrive:HelaBERT/checkpoints); off if empty")
+    p("--rclone", default="rclone", help="rclone binary for --epoch-upload")
     p("--wandb-project", default="helabert")
     p("--run-name", default="helabert_base")
     # system
@@ -82,6 +89,50 @@ def parse_args():
     p("--max-train-windows", type=int, default=0, help="debug: use only the first N train windows")
     p("--skip-test", action="store_true", help="don't evaluate on test.bin at the end")
     return ap.parse_args()
+
+
+class EpochUpload(TrainerCallback):
+    """Save a full checkpoint at the end of every epoch and upload it with rclone in the background.
+
+    The checkpoint is copied to <output-dir>/epoch_uploads/epoch-NN first, so the save_total_limit rotation can't
+    delete it mid-upload. The copy is removed after a successful upload and kept if the upload fails.
+    rclone output goes to <output-dir>/epoch_uploads/upload.log.
+    """
+
+    def __init__(self, dest, rclone, output_dir):
+        self.dest, self.rclone = dest.rstrip("/"), rclone
+        self.stage_dir = os.path.join(output_dir, "epoch_uploads")
+        self.log_path = os.path.join(self.stage_dir, "upload.log")
+        self.epoch_end, self.procs = False, []
+        os.makedirs(self.stage_dir, exist_ok=True)
+        # fail now rather than after the first epoch: rclone runs, the remote is reachable, the folder exists
+        subprocess.run([rclone, "mkdir", self.dest], check=True)
+
+    def on_epoch_end(self, args, state, control, **kw):
+        self.epoch_end = True
+        control.should_save = True
+
+    def on_save(self, args, state, control, **kw):
+        if not self.epoch_end or not state.is_world_process_zero:
+            return
+        self.epoch_end = False
+        name = f"epoch-{round(state.epoch):02d}"
+        src = os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+        stage = os.path.join(self.stage_dir, name)
+        shutil.rmtree(stage, ignore_errors=True)
+        shutil.copytree(src, stage)
+        cmd = (f'{self.rclone} copy "{stage}" "{self.dest}/{name}" --retries 5 --low-level-retries 20 '
+               f'--log-level INFO --log-file "{self.log_path}" && rm -rf "{stage}"')
+        # own session, so a Ctrl-C of the training run doesn't kill an upload in progress
+        self.procs.append((name, subprocess.Popen(["bash", "-c", cmd], start_new_session=True)))
+        print(f"epoch checkpoint {name} (step {state.global_step}) -> uploading to {self.dest}/{name}")
+
+    def wait(self):
+        for name, proc in self.procs:
+            if proc.poll() is None:
+                print(f"waiting for upload of {name} ...")
+            status = "done" if proc.wait() == 0 else f"FAILED, local copy kept in {self.stage_dir}/{name}"
+            print(f"upload {name}: {status}")
 
 
 def mlm_accuracy(eval_pred):
@@ -148,9 +199,11 @@ def main():
         dataloader_persistent_workers=False,
         remove_unused_columns=False, prediction_loss_only=False,
     )
+    uploader = EpochUpload(a.epoch_upload, a.rclone, a.output_dir) if a.epoch_upload else None
     trainer = Trainer(
         model=model, args=args, data_collator=collator, train_dataset=train_ds, eval_dataset=val_ds,
         compute_metrics=mlm_accuracy, preprocess_logits_for_metrics=lambda logits, labels: logits.argmax(-1),
+        callbacks=[uploader] if uploader else None,
     )
 
     os.makedirs(a.output_dir, exist_ok=True)
@@ -176,6 +229,8 @@ def main():
     print(json.dumps(results, indent=1))
     with open(os.path.join(final, "eval_results.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, indent=1)
+    if uploader:
+        uploader.wait()
 
 
 if __name__ == "__main__":
