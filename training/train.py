@@ -92,6 +92,25 @@ def parse_args():
     return ap.parse_args()
 
 
+class SyncCheckpoint(TrainerCallback):
+    """fsync every checkpoint right after it is saved.
+
+    Without it the files can sit in the page cache for a while: if the machine crashes then, the checkpoint looks
+    complete (trainer_state.json exists) but e.g. optimizer.pt is truncated, and resuming from it fails.
+    """
+
+    def on_save(self, args, state, control, **kw):
+        ckpt = os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+        if not os.path.isdir(ckpt):
+            return
+        for path in [os.path.join(ckpt, f) for f in os.listdir(ckpt)] + [ckpt, args.output_dir]:
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
 class EpochUpload(TrainerCallback):
     """Save a full checkpoint at the end of every epoch and upload it with rclone in the background.
 
@@ -204,7 +223,7 @@ def main():
     trainer = Trainer(
         model=model, args=args, data_collator=collator, train_dataset=train_ds, eval_dataset=val_ds,
         compute_metrics=mlm_accuracy, preprocess_logits_for_metrics=lambda logits, labels: logits.argmax(-1),
-        callbacks=[uploader] if uploader else None,
+        callbacks=[SyncCheckpoint()] + ([uploader] if uploader else []),
     )
 
     os.makedirs(a.output_dir, exist_ok=True)

@@ -8,8 +8,9 @@
 # Install it so training resumes after a server reboot:
 #   (crontab -l 2>/dev/null; echo "@reboot $HOME/HelaBERT/training/run.sh --boot") | crontab -
 #
-# - Resumes from the newest checkpoint-N that has trainer_state.json (the last file Trainer writes),
-#   so a checkpoint cut off by the reboot is skipped.
+# - Resumes from the newest checkpoint-N whose files all read back intact (CRC of the .pt files, every tensor of
+#   model.safetensors, trainer_state.json). A checkpoint cut off by a crash is moved to $OUT/bad/ and the one before
+#   it is used. (train.py also fsyncs each checkpoint after saving, so this should be rare.)
 # - Keeps logging to the same wandb run: its id is kept in $OUT/wandb_run_id.
 # - Re-uploads epoch checkpoints whose upload was cut off (left in $OUT/epoch_uploads/epoch-NN).
 # - WANDB_API_KEY comes from ~/.bashrc.
@@ -31,6 +32,23 @@ log() { echo "$(date '+%F %T') $*" | tee -a "$RUN_LOG"; }
 
 running() { pgrep -u "$(id -u)" -f "[t]raining/train.py" >/dev/null; }
 
+# exits non-zero (with the reason on stderr) unless every file of checkpoint $1 reads back intact
+valid_checkpoint() {
+    "$REPO/.venv/bin/python" - "$1" <<'EOF'
+import json, sys, zipfile
+from safetensors import safe_open
+c = sys.argv[1]
+json.load(open(f"{c}/trainer_state.json"))
+for f in ("optimizer.pt", "scheduler.pt", "rng_state.pth"):  # torch zip files: testzip checks every CRC
+    with zipfile.ZipFile(f"{c}/{f}") as z:
+        if z.testzip() is not None:
+            raise SystemExit(f"{f}: bad CRC")
+with safe_open(f"{c}/model.safetensors", "pt") as s:
+    for k in s.keys():
+        s.get_tensor(k)
+EOF
+}
+
 # ---- inside tmux: the actual run ----
 if [[ "$1" == "--inner" ]]; then
     source "$HOME/.bashrc"  # WANDB_API_KEY, PATH
@@ -46,8 +64,17 @@ if [[ "$1" == "--inner" ]]; then
             --log-file '$OUT/epoch_uploads/upload.log' && rm -rf '$d'" </dev/null >/dev/null 2>&1 &
     done
 
-    ckpt="$(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -V | while read -r c; do
-        if [[ -f "$c/trainer_state.json" ]]; then echo "$c"; fi; done | tail -1 || true)"
+    # newest checkpoint whose files all read back fine; broken ones (e.g. cut off by a crash) go to $OUT/bad/
+    ckpt=""
+    for c in $(ls -d "$OUT"/checkpoint-* 2>/dev/null | sort -Vr || true); do
+        if err="$(valid_checkpoint "$c" 2>&1)"; then
+            ckpt="$c"; break
+        fi
+        mkdir -p "$OUT/bad"
+        dest="$OUT/bad/$(basename "$c")-$(date +%Y%m%d-%H%M%S)"
+        mv "$c" "$dest"
+        log "$(basename "$c") is broken ($(echo "$err" | tail -1)), moved to $dest"
+    done
     if [[ ! -f "$OUT/wandb_run_id" ]]; then
         .venv/bin/python -c "import wandb; print(wandb.util.generate_id())" > "$OUT/wandb_run_id"
     fi
@@ -60,8 +87,9 @@ if [[ "$1" == "--inner" ]]; then
         log "starting a new run (wandb run $WANDB_RUN_ID)"
         resume=()
     fi
-    .venv/bin/python training/train.py "${TRAIN_ARGS[@]}" "${resume[@]}" 2>&1 | tee -a "$TRAIN_LOG"
-    log "train.py exited with status ${PIPESTATUS[0]}"
+    status=0
+    .venv/bin/python training/train.py "${TRAIN_ARGS[@]}" "${resume[@]}" 2>&1 | tee -a "$TRAIN_LOG" || status=$?
+    log "train.py exited with status $status"
     exit 0
 fi
 
