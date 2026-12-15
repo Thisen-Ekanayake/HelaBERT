@@ -26,6 +26,7 @@ wandb/
 
 !requirements.txt
 !bert_config.json
+!bert_large_config.json
 # Sinhala-GLUE evaluation
 eval/Sinhala-GLUE/
 eval/models/
