@@ -3,6 +3,9 @@
 #
 #   training/run.sh            start the run, or resume it from the newest complete checkpoint
 #   training/run.sh --boot     same, but first wait for the GPU and the network (for the @reboot cron job)
+#   training/run.sh large      the same for the BERT-large run (configs/bert_large_config.json, peak LR read from
+#                              bert_checkpoints/helabert_large/lr, which training/launch_large.sh writes after the
+#                              LR sweep; does nothing until that file exists). Combine with --boot as needed.
 #
 # Safe to call any time: it does nothing if training is already running or the run has finished.
 # Install it so training resumes after a server reboot:
@@ -14,23 +17,46 @@
 # - Keeps logging to the same wandb run: its id is kept in $OUT/wandb_run_id.
 # - Re-uploads epoch checkpoints whose upload was cut off (left in $OUT/epoch_uploads/epoch-NN).
 # - WANDB_API_KEY comes from ~/.bashrc.
-# Logs: training -> bert_checkpoints/helabert_base_train.log, this script -> bert_checkpoints/run_sh.log
+# Logs: training -> bert_checkpoints/helabert_<run>_train.log, this script -> bert_checkpoints/run_sh.log (base),
+# run_sh_large.log (large)
 set -eo pipefail
+
+MODE=""
+RUN="base"
+for arg in "$@"; do
+    case "$arg" in
+        --boot|--inner) MODE="$arg" ;;
+        base|large) RUN="$arg" ;;
+        *) echo "unknown argument: $arg" >&2; exit 2 ;;
+    esac
+done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO/training/run.sh"
-OUT="$REPO/bert_checkpoints/helabert_base"
-SESSION="helabert"
 RCLONE="$HOME/bin/rclone"
-UPLOAD="gdrive:HelaBERT/checkpoints"
-TRAIN_ARGS=(--epochs 20 --epoch-upload "$UPLOAD" --rclone "$RCLONE" --output-dir "$OUT")
-TRAIN_LOG="$REPO/bert_checkpoints/helabert_base_train.log"
-RUN_LOG="$REPO/bert_checkpoints/run_sh.log"
+OUT="$REPO/bert_checkpoints/helabert_$RUN"
+TRAIN_LOG="$REPO/bert_checkpoints/helabert_${RUN}_train.log"
+if [[ "$RUN" == "base" ]]; then
+    SESSION="helabert"
+    UPLOAD="gdrive:HelaBERT/checkpoints"
+    RUN_LOG="$REPO/bert_checkpoints/run_sh.log"
+    TRAIN_ARGS=()
+else
+    SESSION="helabert_large"
+    UPLOAD="gdrive:HelaBERT/checkpoints_large"
+    RUN_LOG="$REPO/bert_checkpoints/run_sh_large.log"
+    if [[ ! -s "$OUT/lr" ]]; then
+        echo "$(date '+%F %T') no LR chosen yet ($OUT/lr missing), nothing to do" | tee -a "$RUN_LOG"; exit 0
+    fi
+    TRAIN_ARGS=(--config configs/bert_large_config.json --lr "$(cat "$OUT/lr")" --run-name helabert_large)
+fi
+TRAIN_ARGS+=(--epochs 20 --epoch-upload "$UPLOAD" --rclone "$RCLONE" --output-dir "$OUT")
 
 mkdir -p "$OUT"
 log() { echo "$(date '+%F %T') $*" | tee -a "$RUN_LOG"; }
 
-running() { pgrep -u "$(id -u)" -f "[t]raining/train.py" >/dev/null; }
+# only this run's train.py (the LR sweep and the other run have a different --output-dir)
+running() { pgrep -u "$(id -u)" -f "[t]raining/train.py .*--output-dir $OUT( |$)" >/dev/null; }
 
 # exits non-zero (with the reason on stderr) unless every file of checkpoint $1 reads back intact
 valid_checkpoint() {
@@ -50,7 +76,7 @@ EOF
 }
 
 # ---- inside tmux: the actual run ----
-if [[ "$1" == "--inner" ]]; then
+if [[ "$MODE" == "--inner" ]]; then
     source "$HOME/.bashrc"  # WANDB_API_KEY, PATH
     cd "$REPO"
 
@@ -101,7 +127,7 @@ if running; then
     log "train.py is already running, nothing to do"; exit 0
 fi
 
-if [[ "$1" == "--boot" ]]; then
+if [[ "$MODE" == "--boot" ]]; then
     log "boot: waiting for GPU and network"
     for _ in $(seq 60); do nvidia-smi >/dev/null 2>&1 && break; sleep 5; done
     for _ in $(seq 60); do "$RCLONE" lsf "${UPLOAD%%/*}" --max-depth 1 >/dev/null 2>&1 && break; sleep 10; done
@@ -109,8 +135,8 @@ fi
 
 if tmux has-session -t "$SESSION" 2>/dev/null; then
     log "tmux session '$SESSION' exists but train.py isn't running; launching in a new window"
-    tmux new-window -t "$SESSION" -c "$REPO" "bash '$SCRIPT' --inner; exec bash"
+    tmux new-window -t "$SESSION" -c "$REPO" "bash '$SCRIPT' --inner $RUN; exec bash"
 else
-    tmux new-session -d -s "$SESSION" -c "$REPO" "bash '$SCRIPT' --inner; exec bash"
+    tmux new-session -d -s "$SESSION" -c "$REPO" "bash '$SCRIPT' --inner $RUN; exec bash"
 fi
 log "launched in tmux session '$SESSION' (attach: tmux attach -t $SESSION)"
