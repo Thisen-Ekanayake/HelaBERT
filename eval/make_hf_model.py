@@ -26,10 +26,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 csv.field_size_limit(sys.maxsize)
 
 
-def build_tokenizer(sp_model):
+def build_tokenizer(sp_model, cls="[CLS]", sep="[SEP]", mask="[MASK]"):
     return BertGenerationTokenizer(
-        vocab_file=sp_model, unk_token="<unk>", pad_token="<pad>", cls_token="[CLS]", sep_token="[SEP]",
-        mask_token="[MASK]", bos_token="[CLS]", eos_token="[SEP]", model_max_length=512)
+        vocab_file=sp_model, unk_token="<unk>", pad_token="<pad>", cls_token=cls, sep_token=sep,
+        mask_token=mask, bos_token=cls, eos_token=sep, model_max_length=512)
 
 
 def glue_texts():
@@ -54,12 +54,16 @@ def main():
     ap.add_argument("--checkpoint", default=os.path.join(ROOT, "bert_checkpoints/helabert_base/final"))
     ap.add_argument("--sp-model", default=os.path.join(ROOT, "tokenizer/unigram_32000_1.0_bert.model"))
     ap.add_argument("--out", default=os.path.join(ROOT, "eval/models/helabert_base"))
+    # older HelaBERT small/large tokenizer (unigram_32000_0.9995) has no [CLS]/[SEP]: use --cls "<s>" --sep "</s>"
+    ap.add_argument("--cls", default="[CLS]")
+    ap.add_argument("--sep", default="[SEP]")
+    ap.add_argument("--mask", default="[MASK]")
     a = ap.parse_args()
 
     os.makedirs(a.out, exist_ok=True)
     for f in ("config.json", "model.safetensors"):
         shutil.copy(os.path.join(a.checkpoint, f), a.out)
-    build_tokenizer(a.sp_model).save_pretrained(a.out)
+    build_tokenizer(a.sp_model, a.cls, a.sep, a.mask).save_pretrained(a.out)
     with open(os.path.join(a.out, "source.json"), "w") as f:
         json.dump({"checkpoint": os.path.abspath(a.checkpoint), "sp_model": os.path.abspath(a.sp_model)}, f, indent=1)
 
@@ -68,9 +72,12 @@ def main():
     tok = AutoTokenizer.from_pretrained(a.out)
     print("tokenizer class:", type(tok).__name__)
     assert len(tok) == sp.get_piece_size(), (len(tok), sp.get_piece_size())
-    for t, i in (("[CLS]", 4), ("[SEP]", 5), ("[MASK]", 6), ("<pad>", 0), ("<unk>", 1)):
-        assert tok.convert_tokens_to_ids(t) == i == sp.piece_to_id(t), t
-    assert (tok.cls_token, tok.sep_token, tok.pad_token) == ("[CLS]", "[SEP]", "<pad>")
+    for t in (a.cls, a.sep, a.mask, "<pad>"):  # each must be a real control piece, not mapped to <unk>
+        i = sp.piece_to_id(t)
+        assert sp.is_control(i) and tok.convert_tokens_to_ids(t) == i, t
+        print(f"  {t} -> {i}")
+    assert tok.convert_tokens_to_ids("<unk>") == sp.unk_id() == 1
+    assert (tok.cls_token, tok.sep_token, tok.pad_token) == (a.cls, a.sep, "<pad>")
 
     texts, words = glue_texts()
     bad = 0
