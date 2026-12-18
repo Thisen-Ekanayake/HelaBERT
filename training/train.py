@@ -14,6 +14,7 @@ Run with the HelaBERT_Analysis venv (torch, transformers):
   $PY training/train.py --max-steps 20 --eval-windows 64 --output-dir bert_checkpoints/smoke   # smoke test
   $PY training/train.py --resume              # continue from the last checkpoint in --output-dir
   $PY training/train.py --epochs 20 --epoch-upload gdrive:HelaBERT/checkpoints   # + every epoch's checkpoint to Drive
+  $PY training/train.py --masked-head ...     # MLM head only at masked positions (same loss, ~1.85x faster for small)
 """
 import argparse
 import hashlib
@@ -23,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the HelaBERT_Analysis venv has a broken tensorflow/keras install; keep transformers on PyTorch only
@@ -40,6 +42,7 @@ from transformers import (BertConfig, BertForMaskedLM, Trainer, TrainerCallback,
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from data import MLMCollator, PackedWindows, TokenInfo, load_meta  # noqa: E402
+from transformers.modeling_outputs import MaskedLMOutput  # noqa: E402
 
 
 def parse_args():
@@ -83,6 +86,9 @@ def parse_args():
     p("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
     p("--grad-checkpointing", action="store_true", help="less memory, about 30%% slower")
     p("--compile", action="store_true", help="torch.compile the model")
+    p("--masked-head", action="store_true",
+      help="run the MLM head (vocab projection) only at masked positions: same loss and gradients, much less compute "
+           "for small models; checkpoints stay plain BertForMaskedLM")
     p("--workers", type=int, default=4)
     p("--seed", type=int, default=42)
     p("--resume", nargs="?", const=True, default=None, metavar="CHECKPOINT",
@@ -155,6 +161,27 @@ class EpochUpload(TrainerCallback):
             print(f"upload {name}: {status}")
 
 
+def masked_head_forward(self, input_ids=None, labels=None):
+    """BertForMaskedLM.forward with the MLM head applied only where labels != -100 (bound to the model instance).
+
+    Same loss as BertForMaskedLM (mean cross-entropy over the masked positions). Logits are returned only for the
+    masked positions, flattened to (n_masked, vocab); masked_head_preds puts the argmax back into (B, L).
+    No **kwargs on purpose: Trainer then averages the loss over gradient accumulation as it does for BertForMaskedLM.
+    """
+    h = self.bert(input_ids).last_hidden_state
+    if labels is None:
+        return MaskedLMOutput(logits=self.cls(h))
+    m = labels != -100
+    logits = self.cls(h[m])
+    return MaskedLMOutput(loss=torch.nn.functional.cross_entropy(logits.float(), labels[m]), logits=logits)
+
+
+def masked_head_preds(logits, labels):
+    preds = torch.full_like(labels, -100)
+    preds[labels != -100] = logits.argmax(-1)
+    return preds
+
+
 def mlm_accuracy(eval_pred):
     preds, labels = eval_pred
     m = labels != -100
@@ -183,6 +210,8 @@ def main():
     assert config.pad_token_id == info.pad_id
     assert config.max_position_embeddings >= seq_len
     model = BertForMaskedLM(config)
+    if a.masked_head:
+        model.forward = types.MethodType(masked_head_forward, model)
     print(f"model: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M parameters")
 
     p = lambda s: os.path.join(a.data_dir, f"{s}.bin")  # noqa: E731
@@ -222,7 +251,8 @@ def main():
     uploader = EpochUpload(a.epoch_upload, a.rclone, a.output_dir) if a.epoch_upload else None
     trainer = Trainer(
         model=model, args=args, data_collator=collator, train_dataset=train_ds, eval_dataset=val_ds,
-        compute_metrics=mlm_accuracy, preprocess_logits_for_metrics=lambda logits, labels: logits.argmax(-1),
+        compute_metrics=mlm_accuracy,
+        preprocess_logits_for_metrics=masked_head_preds if a.masked_head else lambda logits, labels: logits.argmax(-1),
         callbacks=[SyncCheckpoint()] + ([uploader] if uploader else []),
     )
 
