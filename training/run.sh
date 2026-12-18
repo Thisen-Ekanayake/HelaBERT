@@ -6,6 +6,8 @@
 #   training/run.sh large      the same for the BERT-large run (configs/bert_large_config.json, peak LR read from
 #                              bert_checkpoints/helabert_large/lr, which training/launch_large.sh writes after the
 #                              LR sweep; does nothing until that file exists). Combine with --boot as needed.
+#   training/run.sh small      the same for the BERT-small run (configs/bert_small_config.json, lr 1e-4, batch 32 x 8,
+#                              --masked-head)
 #
 # Safe to call any time: it does nothing if training is already running or the run has finished.
 # Install it so training resumes after a server reboot:
@@ -18,7 +20,7 @@
 # - Re-uploads epoch checkpoints whose upload was cut off (left in $OUT/epoch_uploads/epoch-NN).
 # - WANDB_API_KEY comes from ~/.bashrc.
 # Logs: training -> bert_checkpoints/helabert_<run>_train.log, this script -> bert_checkpoints/run_sh.log (base),
-# run_sh_large.log (large)
+# run_sh_<run>.log (large, small)
 set -eo pipefail
 
 MODE=""
@@ -26,7 +28,7 @@ RUN="base"
 for arg in "$@"; do
     case "$arg" in
         --boot|--inner) MODE="$arg" ;;
-        base|large) RUN="$arg" ;;
+        base|large|small) RUN="$arg" ;;
         *) echo "unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
@@ -41,6 +43,12 @@ if [[ "$RUN" == "base" ]]; then
     UPLOAD="gdrive:HelaBERT/checkpoints"
     RUN_LOG="$REPO/bert_checkpoints/run_sh.log"
     TRAIN_ARGS=()
+elif [[ "$RUN" == "small" ]]; then
+    SESSION="helabert_small"
+    UPLOAD="gdrive:HelaBERT/checkpoints_small"
+    RUN_LOG="$REPO/bert_checkpoints/run_sh_small.log"
+    TRAIN_ARGS=(--config configs/bert_small_config.json --batch-size 32 --grad-accum 8 --masked-head
+                --run-name helabert_small)
 else
     SESSION="helabert_large"
     UPLOAD="gdrive:HelaBERT/checkpoints_large"
