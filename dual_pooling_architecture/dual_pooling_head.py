@@ -27,9 +27,10 @@ Usage with a Hugging Face encoder and the Trainer:
                                                   special_token_ids=special_token_ids(tokenizer))
     out = model(input_ids, attention_mask, labels=labels)          # out.loss, out.logits
 
-Inputs must start with [CLS] (<s> for RoBERTa/XLM-R) and mark segments with [SEP], as in pretraining. Raw
-sp.encode (HelaBERT_Analysis datasets) and the packaged BertGenerationTokenizer (Sinhala-GLUE harness) add
-neither, so position 0 is then the first word; DualPoolingClassifier raises on such batches (require_cls).
+Inputs must start with [CLS] (<s> for RoBERTa/XLM-R) and mark segments with [SEP], as in pretraining. Load
+HelaBERT folders made by eval/make_hf_model.py with AutoTokenizer.from_pretrained(path, trust_remote_code=True),
+which gives HelaBertTokenizer. Raw sp.encode and plain BertGenerationTokenizer add neither, so position 0 is then
+the first word; DualPoolingClassifier raises on such batches (require_cls).
 
 Take the special token ids from the tokenizer, not from config.json: the bos/eos ids in some HelaBERT
 configs do not match the tokenizer (old HelaBERT-Small: config bos/eos = 1/2, tokenizer <s>/</s> = 2/3).

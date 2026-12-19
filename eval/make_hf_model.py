@@ -8,6 +8,11 @@ SentencePiece charsmap normalizer misses some Sinhala vowel-sign compositions, e
 [CLS]/[SEP]/[MASK]/<pad>/<unk> map to the model's ids 4/5/6/0/1. The script checks tokenize() against SentencePiece on
 every text and word of every Sinhala-GLUE task and fails on any difference.
 
+BertGenerationTokenizer itself adds no special tokens, while pretraining windows are [CLS] + 510 pieces + [SEP]. The
+folder therefore gets HelaBertTokenizer (eval/tokenization_helabert.py, copied in and registered with AutoTokenizer),
+which frames inputs as [CLS] a [SEP] / [CLS] a [SEP] b [SEP]. Load it with
+AutoTokenizer.from_pretrained(folder, trust_remote_code=True).
+
   eval/.venv/bin/python eval/make_hf_model.py \
       --checkpoint bert_checkpoints/helabert_base/final --out eval/models/helabert_base
 """
@@ -20,14 +25,17 @@ import shutil
 import sys
 
 import sentencepiece as spm
-from transformers import AutoModelForMaskedLM, AutoTokenizer, BertGenerationTokenizer
+from transformers import AutoModelForMaskedLM, AutoTokenizer
+
+from tokenization_helabert import HelaBertTokenizer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 csv.field_size_limit(sys.maxsize)
 
 
 def build_tokenizer(sp_model, cls="[CLS]", sep="[SEP]", mask="[MASK]"):
-    return BertGenerationTokenizer(
+    HelaBertTokenizer.register_for_auto_class("AutoTokenizer")  # save_pretrained copies the class file + auto_map
+    return HelaBertTokenizer(
         vocab_file=sp_model, unk_token="<unk>", pad_token="<pad>", cls_token=cls, sep_token=sep,
         mask_token=mask, bos_token=cls, eos_token=sep, model_max_length=512)
 
@@ -69,8 +77,9 @@ def main():
 
     # check what the GLUE code will actually load: AutoTokenizer on the saved folder
     sp = spm.SentencePieceProcessor(model_file=a.sp_model)
-    tok = AutoTokenizer.from_pretrained(a.out)
+    tok = AutoTokenizer.from_pretrained(a.out, trust_remote_code=True)
     print("tokenizer class:", type(tok).__name__)
+    assert type(tok).__name__ == "HelaBertTokenizer", type(tok)
     assert len(tok) == sp.get_piece_size(), (len(tok), sp.get_piece_size())
     for t in (a.cls, a.sep, a.mask, "<pad>"):  # each must be a real control piece, not mapped to <unk>
         i = sp.piece_to_id(t)
@@ -78,6 +87,13 @@ def main():
         print(f"  {t} -> {i}")
     assert tok.convert_tokens_to_ids("<unk>") == sp.unk_id() == 1
     assert (tok.cls_token, tok.sep_token, tok.pad_token) == (a.cls, a.sep, "<pad>")
+    # input framing, as in the pretraining windows
+    x, y = sp.encode("අද"), sp.encode("හෙට")
+    c, s = sp.piece_to_id(a.cls), sp.piece_to_id(a.sep)
+    assert tok("අද")["input_ids"] == [c] + x + [s]
+    assert tok("අද", "හෙට")["input_ids"] == [c] + x + [s] + y + [s]
+    assert tok("අද", add_special_tokens=False)["input_ids"] == x
+    print(f"  framing: {tok.convert_ids_to_tokens(tok('අද', 'හෙට')['input_ids'])}")
 
     texts, words = glue_texts()
     bad = 0

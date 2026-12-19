@@ -23,6 +23,10 @@ Where the repo scripts differ from the paper, the paper is followed:
     so the dev set is checked as often per example seen
 Not method-relevant, changed for disk/speed only: no intermediate checkpoints, no optimizer state saved, no wandb.
 
+Models load with trust_remote_code=True: HelaBERT folders from eval/make_hf_model.py carry HelaBertTokenizer
+(eval/tokenization_helabert.py), which adds [CLS]/[SEP] like the pretraining windows. Folders packaged before that
+fix used plain BertGenerationTokenizer, so SA/OLD/NHP/STS ran without [CLS]/[SEP] (NER/OTD add them in the GLUE code).
+
 Usage (from the project root):
   eval/.venv/bin/python eval/run_sinhala_glue.py --task sa --model eval/models/helabert_base
   tasks: sa old nhp sts ner otd (or "all")
@@ -227,9 +231,10 @@ def run_task(task, a):
             tr = to_word_df([train_sents[j] for j in tr_idx][: a.max_train or None])
             dev = to_word_df([train_sents[j] for j in dev_idx][: a.max_train or None])
             args = make_args(TokenClassificationArgs, task, a.model, out_dir, a)
-            model = TokenClassificationModel("auto", a.model, args=args, use_cuda=cuda)
+            model = TokenClassificationModel("auto", a.model, args=args, use_cuda=cuda, trust_remote_code=True)
             model.train_model(tr, eval_df=dev, macro_f1=flat_macro_f1)
-            best = TokenClassificationModel("auto", args.best_model_dir, args=args, use_cuda=cuda)
+            best = TokenClassificationModel("auto", args.best_model_dir, args=args, use_cuda=cuda,
+                                            trust_remote_code=True)
             preds, _ = best.predict(to_predict, split_on_space=False)
             pred_tags = []
             for words, gold, p in zip(to_predict, test_gold, preds):
@@ -249,9 +254,11 @@ def run_task(task, a):
             args = make_args(TextClassificationArgs, task, a.model, out_dir, a)
             metrics = (dict(pearson_corr=pearson_corr, spearman_corr=spearman_corr, rmse=rmse) if kind == "reg"
                        else dict(macro_f1=macro_f1, weighted_f1=weighted_f1))
-            model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda)
+            model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda,
+                                            trust_remote_code=True)
             model.train_model(temp_train, eval_df=temp_eval, **metrics)
-            best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args, use_cuda=cuda)
+            best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args,
+                                           use_cuda=cuda, trust_remote_code=True)
             preds, _ = best.predict(to_predict)
             preds = [p.item() if hasattr(p, "item") else p for p in preds]
             if kind == "reg":
