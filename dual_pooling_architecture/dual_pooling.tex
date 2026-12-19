@@ -1,188 +1,253 @@
 \section{Dual Pooling Classification Head}
 \label{sec:coattn}
 
-Standard fine-tuning for classification uses only the \texttt{[CLS]}
-token representation as the sequence summary. We propose a
-\textbf{dual pooling} classification head that scores each token
-against the \texttt{[CLS]} vector to form a single shared salience
-map, then pools the token sequence twice under that map using two
-complementary normalizations. With a single query and a single
-sequence, the affinity is a vector rather than a matrix and both
-pooled views are monotone transforms of the same scores; the head is
-therefore a dual pooling scheme over a shared attention map rather
-than bidirectional co-attention between two distinct inputs. We apply
-this head to all four tasks on both HelaBERT-Small and
-HelaBERT-Large.
+The standard head (Section~\ref{sec:cls-head}) classifies from the final
+\texttt{[CLS]} state alone. Under masked language modelling this state
+is never read by the pre-training loss: \texttt{[CLS]} is never masked,
+so its final-layer vector receives no direct training signal and
+becomes a sequence summary only during fine-tuning. The final states of
+content tokens, by contrast, are what the pre-training loss reads
+whenever those tokens are masked. We therefore propose a \textbf{dual
+pooling} head that keeps the \texttt{[CLS]} vector and adds two
+summaries of the content tokens with deliberately different inductive
+biases: a learned, selective attention pooling guided by
+\texttt{[CLS]}, and a uniform, parameter-free mean pooling.
+
+Both operations are established. Additive attention
+\citep{bahdanau2015neural} has been used to pool word states for
+document classification \citep{yang-etal-2016-hierarchical} and sentence
+embedding \citep{lin2017structured}; classification heads that attend
+over all BERT token states rather than \texttt{[CLS]} alone have also
+been proposed \citep{cunha-sergio-etal-2020-attentively}; and mean
+pooling of token states is a strong sentence representation
+\citep{reimers-gurevych-2019-sentence}. Our contribution is not a new
+pooling operator but a head that (i)~contains the standard head as a
+special case, (ii)~combines two views that differ by construction, and
+(iii)~adds few parameters, so that its effect can be separated from
+added classifier capacity.
+% Suggested footnote for a revised version (decide before use):
+% An earlier version of this paper pooled both views from one shared
+% score vector and discarded the [CLS] vector; Appendix~X compares the
+% two designs.
 
 % ----------------------------------------------------------------
-\subsection{Dual Pooling Architecture}
+\subsection{Architecture}
 \label{subsec:coattn-arch}
 
-Given the encoder output, let
-$\mathbf{c} = \mathbf{h}_0 \in \mathbb{R}^H$ be the \texttt{[CLS]}
-vector and $\mathbf{T} = \{\mathbf{h}_1, \ldots, \mathbf{h}_{T}\}
-\in \mathbb{R}^{T \times H}$ be the remaining token representations,
-with $\mathbf{m} \in \{0,1\}^T$ the corresponding padding mask.
+As in pre-training, each input is framed as \texttt{[CLS]} $x$
+\texttt{[SEP]}, and a sentence pair as \texttt{[CLS]} $x_a$ \texttt{[SEP]}
+$x_b$ \texttt{[SEP]} (with \texttt{<s>} and \texttt{</s>} in
+RoBERTa-style encoders). Let
+$\mathbf{h}_0, \ldots, \mathbf{h}_{n-1} \in \mathbb{R}^H$ be the final
+encoder states of an input of length $n$, including special tokens and
+padding, and let $\mathbf{c} = \mathbf{h}_0$ be the \texttt{[CLS]} state
+used by the standard head. A mask $\mathbf{m} \in \{0,1\}^n$ selects the
+content tokens: $m_i = 1$ unless position $i$ holds \texttt{[CLS]},
+\texttt{[SEP]} or padding. Special tokens carry no content of their own;
+in BERT, \texttt{[SEP]} mostly serves as a no-op attention target
+\citep{clark-etal-2019-bert}. For sentence pairs, $\mathbf{m}$ covers
+both segments.
 
-A shared affinity score is computed for each token position $i$:
-\begin{equation}
-  a_i = \frac{1}{\sqrt{H}}\, \mathbf{v}^\top
-  \tanh\!\bigl(\mathbf{W}_c\,\mathbf{c} + \mathbf{W}_t\,\mathbf{h}_i\bigr),
-\end{equation}
-where $\mathbf{W}_c, \mathbf{W}_t \in \mathbb{R}^{H \times H}$ and
-$\mathbf{v} \in \mathbb{R}^H$ are learned parameters.
-
-We used $\frac{1}{\sqrt{H}}\,$ scaling to keep the affinity scores at a stable magnitude as the hidden dimension increases, preventing the attention scores from becoming excessively large and promoting stable optimization.
-
-\paragraph{Pooled view 1: softmax normalization.}
-Softmax normalization of the affinity over real token positions yields
-a competitive, peaked pooling of the token sequence:
-\begin{equation}
-  \boldsymbol{\alpha} = \mathrm{softmax}\bigl(\mathbf{a} + (1-\mathbf{m}) \cdot (-10^4)\bigr),
-  \quad
-  \tilde{\mathbf{c}} = \boldsymbol{\alpha}\,\mathbf{T}.
-\end{equation}
-Padding positions are masked to $-10^4$ before softmax to prevent
-numerical overflow in FP16.
-
-\paragraph{Pooled view 2: sigmoid gating.}
-Gating the same affinity with a sigmoid and renormalizing over the
-padding mask provides a second, non-competitive \texttt{[CLS]}-guided
-summary of the token sequence:
-\begin{equation}
-  \boldsymbol{\beta} = \sigma(\mathbf{a}) \odot \mathbf{m},
-  \quad
-  \hat{\boldsymbol{\beta}} = \frac{\boldsymbol{\beta}}
-      {\sum_j \beta_j + \varepsilon},
-  \quad
-  \tilde{\mathbf{T}} = \hat{\boldsymbol{\beta}}\,\mathbf{T}.
-\end{equation}
-
-\paragraph{Classification head.}
-The two pooled vectors are layer-normalized, concatenated, and passed
-through a two-layer MLP:
+\paragraph{View 1: \texttt{[CLS]}-guided attention pooling.}
+Each content token is scored against $\mathbf{c}$ with additive
+attention, and the token states are pooled under a softmax over the
+content tokens:
 \begin{align}
-  \mathbf{f} &= \bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
-                \mathrm{LN}(\tilde{\mathbf{T}})\bigr]
-                \in \mathbb{R}^{2H}, \\
-  \mathbf{h} &= \mathrm{Linear}_{2H \to H}\!\bigl(\mathrm{Dropout}(\mathbf{f})\bigr), \\
-  \mathbf{g} &= \mathrm{Dropout}\!\bigl(\mathrm{GELU}(\mathbf{h})\bigr), \\
-  \hat{y}    &= \mathrm{Linear}_{H \to C}(\mathbf{g}),
+  s_i &= \mathbf{w}^{\top}
+         \tanh\bigl(\mathbf{W}_k\mathbf{h}_i + \mathbf{W}_q\mathbf{c}
+         + \mathbf{b}\bigr),
+  \label{eq:dp-score} \\
+  \alpha_i &= \frac{m_i \exp(s_i)}{\sum_{j} m_j \exp(s_j)},
+  \label{eq:dp-alpha} \\
+  \mathbf{p}_{\mathrm{att}} &= \sum_{i} \alpha_i \mathbf{h}_i,
+  \label{eq:dp-att}
 \end{align}
-where $C$ is the number of classes.
+where $\mathbf{W}_k, \mathbf{W}_q \in \mathbb{R}^{d \times H}$ and
+$\mathbf{b}, \mathbf{w} \in \mathbb{R}^{d}$ are learned, with $d = H/4$.
+In practice the masked softmax sets $s_i$ to the most negative FP32
+value wherever $m_i = 0$ before a standard softmax.
 
-Figure~\ref{fig:coattn-arch} illustrates the full architecture.
+\paragraph{View 2: mean pooling.}
+The content tokens are averaged with equal weights:
+\begin{equation}
+  \mathbf{p}_{\mathrm{avg}} = \frac{\sum_{i} m_i \mathbf{h}_i}{\sum_{i} m_i}.
+  \label{eq:dp-avg}
+\end{equation}
+
+\paragraph{Classifier.}
+The \texttt{[CLS]} state and the two layer-normalised views are
+concatenated and passed to a linear layer, as in the standard head:
+\begin{align}
+  \mathbf{f} &= \bigl[\,\mathbf{c};\ \mathrm{LN}_1(\mathbf{p}_{\mathrm{att}});\
+               \mathrm{LN}_2(\mathbf{p}_{\mathrm{avg}})\,\bigr]
+               \in \mathbb{R}^{3H},
+  \label{eq:dp-feat} \\
+  \hat{\mathbf{y}} &= \mathrm{Linear}_{3H \to C}\bigl(\mathrm{Dropout}(\mathbf{f})\bigr),
+  \label{eq:dp-out}
+\end{align}
+where $C$ is the number of classes, with cross-entropy loss ($C = 1$
+with squared-error loss for regression). Figure~\ref{fig:coattn-arch}
+shows the full head.
+
+% ----------------------------------------------------------------
+\subsection{Design Rationale}
+\label{subsec:coattn-design}
+
+\paragraph{The head contains the standard head.}
+Write the weight of the linear layer in Eq.~\eqref{eq:dp-out} as
+$[\mathbf{U}_{c}\ \mathbf{U}_{\mathrm{att}}\ \mathbf{U}_{\mathrm{avg}}]$.
+With $\mathbf{U}_{\mathrm{att}} = \mathbf{U}_{\mathrm{avg}} = \mathbf{0}$,
+the head computes exactly the standard head of
+Section~\ref{sec:cls-head}, so the pooled views can only add to
+$\mathbf{c}$. Any loss against the standard head must then come from
+optimisation, not from the function class.
+
+\paragraph{Two views that differ by construction.}
+The views share no parameters and no scores. Softmax normalisation makes
+positions compete, so $\mathbf{p}_{\mathrm{att}}$ can concentrate on a
+few decisive tokens, such as negators and intensifiers in sentiment,
+with $\mathbf{c}$ setting which tokens matter for the input at hand.
+$\mathbf{p}_{\mathrm{avg}}$ weights every content token equally, so
+evidence spread across a long input, as in writing style, is kept, and
+having no parameters it cannot overfit a small training set. With
+standard initialisation the scores $s_i$ are close to uniform at the
+start of training, so $\mathbf{p}_{\mathrm{att}}$ starts out as a mean
+and becomes selective only as far as the training signal moves it.
+
+\paragraph{No temperature scaling.}
+A temperature on $s_i$ would be redundant, since it is absorbed into the
+norm of the learned vector $\mathbf{w}$. The $1/\sqrt{d}$ factor of
+dot-product attention offsets the variance of a sum of $d$ products of
+unbounded terms; here $\tanh$ bounds every term, and with the default
+initialisation $w_j \sim \mathcal{U}(-1/\sqrt{d}, 1/\sqrt{d})$,
+$\mathrm{Var}(s_i) \le 1/3$ for any $d$.
+
+\paragraph{Layer normalisation of the pooled views.}
+The encoder's final layer normalisation fixes the scale of every
+$\mathbf{h}_i$, and hence of $\mathbf{c}$, but an average of vectors
+that point in different directions is shorter than its parts.
+$\mathrm{LN}_1$ and $\mathrm{LN}_2$ return both pooled views to the
+scale of $\mathbf{c}$, so no block of $\mathbf{f}$ dominates the
+classifier at the start of training. $\mathbf{c}$ is not normalised
+again, which keeps the standard head as a special case.
+
+\paragraph{Parameter cost.}
+The classifier stays linear, so the only new non-linear parameters are
+those of the scoring function. Relative to the standard head, the head
+adds $2Hd + 2d$ scoring parameters, $4H$ layer-normalisation parameters
+and $2HC$ classifier weights, about $H^2/2$ in total for $d = H/4$:
+0.08M for $H = 384$ and 0.30M for $H = 768$.
+% For the response to reviewers: the shared-map head of the submitted
+% version added about 4H^2 (0.59M / 2.37M), so the new head is about
+% one eighth of its size.
 
 \begin{figure*}[t]
 \centering
-\resizebox{0.88\textwidth}{!}{%
 \begin{tikzpicture}[
-  base/.style={
-    rectangle, rounded corners=3pt,
-    minimum width=3.2cm, minimum height=0.58cm,
-    font=\small, align=center, inner sep=4pt,
-    draw=black!70, thick},
-  encoder/.style ={base, fill=gray!12},
-  split/.style   ={base, fill=teal!14,   minimum width=2.2cm},
-  affinity/.style={base, fill=violet!12, minimum width=6.4cm},
-  dir1/.style    ={base, fill=blue!10,   minimum width=2.8cm},
-  dir2/.style    ={base, fill=orange!12, minimum width=2.8cm},
-  combine/.style ={base, fill=violet!12, minimum width=6.4cm},
-  mlp/.style     ={base, fill=purple!10, minimum width=7.2cm},
-  output/.style  ={base, fill=yellow!15, minimum width=2.8cm,
-                   rounded corners=8pt},
+  font=\small,
+  box/.style={rectangle, rounded corners=3pt, draw=black!70, thick,
+              align=center, inner sep=4pt},
+  tok/.style={rectangle, rounded corners=1.5pt, minimum width=0.92cm,
+              minimum height=0.55cm, inner sep=1pt, font=\scriptsize},
+  content/.style={tok, draw=black!60, fill=gray!15},
+  special/.style={tok, draw=black!35, densely dashed, text=black!55},
+  clstok/.style={tok, draw=teal!60!black, fill=teal!15},
   arr/.style={-{Stealth[length=4pt,width=3pt]}, thick, black!65},
-  darr/.style={-{Stealth[length=4pt,width=3pt]}, thick,
-               black!40, densely dashed},
-  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt},
+  carr/.style={-{Stealth[length=4pt,width=3pt]}, thick, teal!60!black},
+  qarr/.style={-{Stealth[length=4pt,width=3pt]}, thick, teal!60!black,
+               densely dashed},
+  lbl/.style={font=\scriptsize, inner sep=1.5pt},
 ]
-\node[encoder] (enc) {HelaBERT Encoder};
+% ---- encoder and its final states
+\node[box, fill=gray!12, minimum width=11cm, minimum height=0.6cm]
+  (enc) at (0.75,0) {Pre-trained encoder};
+\node[clstok] (t0) at (-4,-1.3) {\texttt{[CLS]}};
+\foreach \i in {1,...,5}
+  \node[content] (t\i) at (\i-4,-1.3) {$\mathbf{h}_{\i}$};
+\node[special] (t6) at (2,-1.3) {\texttt{[SEP]}};
+\foreach \i in {7,8,9}
+  \node[special] (t\i) at (\i-4,-1.3) {\texttt{[PAD]}};
+\foreach \i in {0,...,9}
+  \draw[arr, black!45] (enc.south -| t\i) -- (t\i.north);
+% mask brackets
+\draw[black!55] ($(t1.south west)+(0.02,-0.08)$) -- ++(0,-0.12)
+  -| ($(t5.south east)+(-0.02,-0.08)$);
+\node[lbl, below=0.22cm of t3] (ctl) {content tokens, $m_i = 1$};
+\draw[black!35, densely dashed] ($(t6.south west)+(0.02,-0.08)$)
+  -- ++(0,-0.12) -| ($(t9.south east)+(-0.02,-0.08)$);
+\node[lbl, text=black!55] at ($(t7.south)!0.5!(t8.south)+(0,-0.42)$)
+  {$m_i = 0$};
 
-\node[split, below left=1.5cm and 0.8cm of enc]  (cls)
-    {\texttt{[CLS]} vector\\[1pt]\scriptsize$\mathbf{c}\in\mathbb{R}^{H}$};
-\node[split, below=1.5cm of enc] (tok)
-    {Token sequence\\[1pt]\scriptsize$\mathbf{T}\in\mathbb{R}^{T\times H}$};
-\node[split, below right=1.5cm and 0.8cm of enc] (msk)
-    {Padding mask\\[1pt]\scriptsize$\mathbf{m}\in\{0,1\}^{T}$};
-
-\draw[arr] (enc.south) -- ++(0,-0.2) -| (cls.north);
-\draw[arr] (enc.south) -- (tok.north);
-\draw[arr] (enc.south) -- ++(0,-0.2) -| (msk.north);
-\node[lbl, above=0.7cm of cls] {$[:,0,:]$};
-\node[lbl, above=0.7cm of tok] {$[:,1{:},:]$};
-\node[lbl, above=0.7cm of msk] {\texttt{attn}$[:,1{:}]$};
-
-\node[affinity, below=0.7cm of tok] (aff)
-    {Shared affinity\quad
-     \scriptsize$a_i = \dfrac{1}{\sqrt{H}}\,
-       \mathbf{v}^{\!\top}\tanh\!\bigl(\mathbf{W}_c\mathbf{c}
-       +\mathbf{W}_t\mathbf{h}_i\bigr)$};
-
-\draw[arr] (cls.south) |- ([yshift=3pt]aff.west);
-\draw[arr] (tok.south) -- (aff.north);
-
-\node[dir1, below left=1.2cm and 0.3cm of aff] (d1)
-    {\textbf{View 1:} softmax normalization\\[1pt]
-     \scriptsize$\boldsymbol{\alpha}=\mathrm{softmax}\bigl(\mathbf{a}+(1-\mathbf{m})\cdot(-10^4)\bigr),\;
-       \tilde{\mathbf{c}}=\boldsymbol{\alpha}\,\mathbf{T}$};
-\node[dir2, below right=1.2cm and 0.3cm of aff] (d2)
-    {\textbf{View 2:} sigmoid gating\\[1pt]
-     \scriptsize$\boldsymbol{\beta}=\sigma(\mathbf{a})\odot\mathbf{m},\;
-       \tilde{\mathbf{T}}=(\boldsymbol{\beta}/{\textstyle\sum}\beta_j)\,\mathbf{T}$};
-
-\draw[arr] (aff.south) -- ++(0,-0.4) -| (d1.north);
-\draw[arr] (aff.south) -- ++(0,-0.4) -| (d2.north);
-
-\draw[darr] (msk.south) -- ++(0,-0.5) -| (d2.north)
-    node[lbl, pos=0.62, right=4pt, fill=white]
-    {\normalsize$\mathbf{m}$};
-\draw[darr] (msk.south) -- ++(0,-2.4) -- ++(-6,0) |- (d1.east)
-    node[lbl, pos=0.72, above=3pt, fill=white]
-    {\normalsize$\mathbf{m}$};
-
-\node[combine, below=2.6cm of aff] (lncat)
-    {LayerNorm $+$ Concat\quad
-     \scriptsize$\mathbf{f}=\bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
-       \mathrm{LN}(\tilde{\mathbf{T}})\bigr]\in\mathbb{R}^{2H}$};
-
-\draw[arr] (d1.south) |- ([yshift=-3pt]lncat.west);
-\draw[arr] (d2.south) |- ([yshift=-3pt]lncat.east);
-
-\node[mlp, below=0.6cm of lncat] (mlp)
-    {MLP Classifier\quad
-     \scriptsize Dropout $\to$ Linear$(2H\!\to\!H)$ $\to$
-       GELU $\to$ Dropout $\to$ Linear$(H\!\to\!C)$};
-
-\draw[arr] (lncat.south) -- (mlp.north);
-
-\node[output, below=0.6cm of mlp] (out)
-    {$\hat{y}\in\mathbb{R}^{C}$\quad(logits)};
-
-\draw[arr] (mlp.south) -- (out.north);
-
+% ---- view 1: [CLS]-guided attention pooling
+\node[lbl, font=\small] (v1t) at (-0.4,-3.05)
+  {\textbf{View 1:} \texttt{[CLS]}-guided attention pooling};
+\node[lbl, below=1pt of v1t, align=center] (v1f)
+  {$s_i = \mathbf{w}^{\!\top}\tanh(\mathbf{W}_k\mathbf{h}_i
+     + \mathbf{W}_q\mathbf{c} + \mathbf{b})$\\[2pt]
+   $\boldsymbol{\alpha} = \mathrm{softmax}_{m}(\mathbf{s}),\quad
+    \mathbf{p}_{\mathrm{att}} = \textstyle\sum_i \alpha_i \mathbf{h}_i$};
+\coordinate (v1b) at ($(v1f.south)+(-1.6,-0.72)$);
+\foreach \x/\y in {0/0.10, 1/0.52, 2/0.14, 3/0.07, 4/0.30}
+  \fill[blue!55] ($(v1b)+(0.3*\x,0)$) rectangle ++(0.2,\y);
+\draw[black!45] ($(v1b)+(-0.08,0)$) -- ++(1.56,0);
+\node[lbl, anchor=west] at ($(v1b)+(1.62,0.12)$)
+  {$\alpha_1, \ldots, \alpha_5$: selective};
+\coordinate (v1low) at ($(v1b)+(0,-0.05)$);
 \begin{scope}[on background layer]
-  \node[draw=teal!50, dashed, rounded corners=5pt, fill=teal!4,
-        fit=(cls)(tok)(msk), inner sep=5pt,
-        label={[font=\scriptsize\color{teal!70!black}]above:encoder output split}
-       ] {};
-  \node[draw=violet!40, dashed, rounded corners=5pt, fill=violet!3,
-        fit=(aff), inner sep=5pt] {};
-  \node[draw=blue!35, dashed, rounded corners=5pt, fill=blue!3,
-        fit=(d1), inner sep=5pt] {};
-  \node[draw=orange!45, dashed, rounded corners=5pt, fill=orange!3,
-        fit=(d2), inner sep=5pt] {};
+  \node[box, draw=blue!50!black, fill=blue!6, inner sep=5pt,
+        fit=(v1t)(v1f)(v1low)] (v1) {};
 \end{scope}
-\end{tikzpicture}%
-}
-\caption{Dual pooling classification head on top of HelaBERT.
-The encoder output is split into the \texttt{[CLS]} vector $\mathbf{c}$,
-the token sequence $\mathbf{T}$, and a padding mask $\mathbf{m}$.
-A shared affinity vector is computed via additive attention.
-\textbf{View~1} (blue): softmax normalization of the affinity pools the
-token sequence into $\tilde{\mathbf{c}}$.
-\textbf{View~2} (orange): sigmoid gating of the same affinity pools it
-into $\tilde{\mathbf{T}}$.
-Both outputs are layer-normalized, concatenated to $\mathbb{R}^{2H}$,
-and passed through a two-layer MLP to produce class logits.}
+
+% ---- view 2: mean pooling
+\node[lbl, font=\small] (v2t) at (4.45,-3.05) {\textbf{View 2:} mean pooling};
+\node[lbl, below=1pt of v2t] (v2f)
+  {$\mathbf{p}_{\mathrm{avg}} = \dfrac{\sum_i m_i\mathbf{h}_i}{\sum_i m_i}$};
+\coordinate (v2b) at ($(v2f.south)+(-1.0,-0.72)$);
+\foreach \x in {0,...,4}
+  \fill[orange!75] ($(v2b)+(0.3*\x,0)$) rectangle ++(0.2,0.22);
+\draw[black!45] ($(v2b)+(-0.08,0)$) -- ++(1.56,0);
+\node[lbl, anchor=west] at ($(v2b)+(1.62,0.12)$) {uniform};
+\coordinate (v2low) at ($(v2b)+(0,-0.05)$);
+\begin{scope}[on background layer]
+  \node[box, draw=orange!70!black, fill=orange!8, inner sep=5pt,
+        fit=(v2t)(v2f)(v2low)] (v2) {};
+\end{scope}
+
+% ---- content tokens feed both views
+\draw[arr] (ctl.south) -- (ctl.south |- v1.north);
+\draw[arr] (ctl.south) ++(0,-0.18) -| (v2.north);
+
+% ---- head
+\node[box, fill=violet!8, minimum width=11cm, minimum height=0.62cm]
+  (cat) at (0.75,-6.0)
+  {$\mathbf{f} = \bigl[\,\mathbf{c};\ \mathrm{LN}_1(\mathbf{p}_{\mathrm{att}});\
+     \mathrm{LN}_2(\mathbf{p}_{\mathrm{avg}})\,\bigr] \in \mathbb{R}^{3H}$};
+\node[box, fill=purple!7, below=0.5cm of cat] (lin)
+  {Dropout $\to$ Linear$(3H \to C)$};
+\node[box, fill=yellow!15, rounded corners=8pt, below=0.5cm of lin] (out)
+  {$\hat{\mathbf{y}} \in \mathbb{R}^{C}$};
+
+% [CLS] path, and c as the query of view 1
+\draw[carr] (t0.south) -- (t0.south |- cat.north)
+  node[pos=0.07, left, lbl, text=teal!50!black] {$\mathbf{c}$};
+\fill[teal!60!black] (t0.south |- v1.west) circle (1.6pt);
+\draw[qarr] (t0.south |- v1.west) -- (v1.west)
+  node[midway, above, lbl, text=teal!50!black] {query};
+\draw[arr] (v1.south) -- (v1.south |- cat.north)
+  node[midway, right, lbl] {$\mathrm{LN}_1$};
+\draw[arr] (v2.south) -- (v2.south |- cat.north)
+  node[midway, right, lbl] {$\mathrm{LN}_2$};
+\draw[arr] (cat.south) -- (lin.north);
+\draw[arr] (lin.south) -- (out.north);
+\end{tikzpicture}
+\caption{Dual pooling classification head. The \texttt{[CLS]} state
+$\mathbf{c}$ is kept as it is (teal). \textbf{View~1} (blue) scores each
+content token against $\mathbf{c}$ and pools with a softmax, so a few
+tokens can dominate. \textbf{View~2} (orange) averages the content
+tokens uniformly and has no parameters. \texttt{[CLS]}, \texttt{[SEP]}
+and padding have $m_i = 0$ and are excluded from both views. The bars
+sketch the pooling weights over $\mathbf{h}_1, \ldots, \mathbf{h}_5$.
+With the pooled-view weights of the linear layer at zero, the head
+reduces to the standard \texttt{[CLS]} head.}
 \label{fig:coattn-arch}
 \end{figure*}
