@@ -1,0 +1,188 @@
+\section{Dual Pooling Classification Head}
+\label{sec:coattn}
+
+Standard fine-tuning for classification uses only the \texttt{[CLS]}
+token representation as the sequence summary. We propose a
+\textbf{dual pooling} classification head that scores each token
+against the \texttt{[CLS]} vector to form a single shared salience
+map, then pools the token sequence twice under that map using two
+complementary normalizations. With a single query and a single
+sequence, the affinity is a vector rather than a matrix and both
+pooled views are monotone transforms of the same scores; the head is
+therefore a dual pooling scheme over a shared attention map rather
+than bidirectional co-attention between two distinct inputs. We apply
+this head to all four tasks on both HelaBERT-Small and
+HelaBERT-Large.
+
+% ----------------------------------------------------------------
+\subsection{Dual Pooling Architecture}
+\label{subsec:coattn-arch}
+
+Given the encoder output, let
+$\mathbf{c} = \mathbf{h}_0 \in \mathbb{R}^H$ be the \texttt{[CLS]}
+vector and $\mathbf{T} = \{\mathbf{h}_1, \ldots, \mathbf{h}_{T}\}
+\in \mathbb{R}^{T \times H}$ be the remaining token representations,
+with $\mathbf{m} \in \{0,1\}^T$ the corresponding padding mask.
+
+A shared affinity score is computed for each token position $i$:
+\begin{equation}
+  a_i = \frac{1}{\sqrt{H}}\, \mathbf{v}^\top
+  \tanh\!\bigl(\mathbf{W}_c\,\mathbf{c} + \mathbf{W}_t\,\mathbf{h}_i\bigr),
+\end{equation}
+where $\mathbf{W}_c, \mathbf{W}_t \in \mathbb{R}^{H \times H}$ and
+$\mathbf{v} \in \mathbb{R}^H$ are learned parameters.
+
+We used $\frac{1}{\sqrt{H}}\,$ scaling to keep the affinity scores at a stable magnitude as the hidden dimension increases, preventing the attention scores from becoming excessively large and promoting stable optimization.
+
+\paragraph{Pooled view 1: softmax normalization.}
+Softmax normalization of the affinity over real token positions yields
+a competitive, peaked pooling of the token sequence:
+\begin{equation}
+  \boldsymbol{\alpha} = \mathrm{softmax}\bigl(\mathbf{a} + (1-\mathbf{m}) \cdot (-10^4)\bigr),
+  \quad
+  \tilde{\mathbf{c}} = \boldsymbol{\alpha}\,\mathbf{T}.
+\end{equation}
+Padding positions are masked to $-10^4$ before softmax to prevent
+numerical overflow in FP16.
+
+\paragraph{Pooled view 2: sigmoid gating.}
+Gating the same affinity with a sigmoid and renormalizing over the
+padding mask provides a second, non-competitive \texttt{[CLS]}-guided
+summary of the token sequence:
+\begin{equation}
+  \boldsymbol{\beta} = \sigma(\mathbf{a}) \odot \mathbf{m},
+  \quad
+  \hat{\boldsymbol{\beta}} = \frac{\boldsymbol{\beta}}
+      {\sum_j \beta_j + \varepsilon},
+  \quad
+  \tilde{\mathbf{T}} = \hat{\boldsymbol{\beta}}\,\mathbf{T}.
+\end{equation}
+
+\paragraph{Classification head.}
+The two pooled vectors are layer-normalized, concatenated, and passed
+through a two-layer MLP:
+\begin{align}
+  \mathbf{f} &= \bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
+                \mathrm{LN}(\tilde{\mathbf{T}})\bigr]
+                \in \mathbb{R}^{2H}, \\
+  \mathbf{h} &= \mathrm{Linear}_{2H \to H}\!\bigl(\mathrm{Dropout}(\mathbf{f})\bigr), \\
+  \mathbf{g} &= \mathrm{Dropout}\!\bigl(\mathrm{GELU}(\mathbf{h})\bigr), \\
+  \hat{y}    &= \mathrm{Linear}_{H \to C}(\mathbf{g}),
+\end{align}
+where $C$ is the number of classes.
+
+Figure~\ref{fig:coattn-arch} illustrates the full architecture.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.88\textwidth}{!}{%
+\begin{tikzpicture}[
+  base/.style={
+    rectangle, rounded corners=3pt,
+    minimum width=3.2cm, minimum height=0.58cm,
+    font=\small, align=center, inner sep=4pt,
+    draw=black!70, thick},
+  encoder/.style ={base, fill=gray!12},
+  split/.style   ={base, fill=teal!14,   minimum width=2.2cm},
+  affinity/.style={base, fill=violet!12, minimum width=6.4cm},
+  dir1/.style    ={base, fill=blue!10,   minimum width=2.8cm},
+  dir2/.style    ={base, fill=orange!12, minimum width=2.8cm},
+  combine/.style ={base, fill=violet!12, minimum width=6.4cm},
+  mlp/.style     ={base, fill=purple!10, minimum width=7.2cm},
+  output/.style  ={base, fill=yellow!15, minimum width=2.8cm,
+                   rounded corners=8pt},
+  arr/.style={-{Stealth[length=4pt,width=3pt]}, thick, black!65},
+  darr/.style={-{Stealth[length=4pt,width=3pt]}, thick,
+               black!40, densely dashed},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt},
+]
+\node[encoder] (enc) {HelaBERT Encoder};
+
+\node[split, below left=1.5cm and 0.8cm of enc]  (cls)
+    {\texttt{[CLS]} vector\\[1pt]\scriptsize$\mathbf{c}\in\mathbb{R}^{H}$};
+\node[split, below=1.5cm of enc] (tok)
+    {Token sequence\\[1pt]\scriptsize$\mathbf{T}\in\mathbb{R}^{T\times H}$};
+\node[split, below right=1.5cm and 0.8cm of enc] (msk)
+    {Padding mask\\[1pt]\scriptsize$\mathbf{m}\in\{0,1\}^{T}$};
+
+\draw[arr] (enc.south) -- ++(0,-0.2) -| (cls.north);
+\draw[arr] (enc.south) -- (tok.north);
+\draw[arr] (enc.south) -- ++(0,-0.2) -| (msk.north);
+\node[lbl, above=0.7cm of cls] {$[:,0,:]$};
+\node[lbl, above=0.7cm of tok] {$[:,1{:},:]$};
+\node[lbl, above=0.7cm of msk] {\texttt{attn}$[:,1{:}]$};
+
+\node[affinity, below=0.7cm of tok] (aff)
+    {Shared affinity\quad
+     \scriptsize$a_i = \dfrac{1}{\sqrt{H}}\,
+       \mathbf{v}^{\!\top}\tanh\!\bigl(\mathbf{W}_c\mathbf{c}
+       +\mathbf{W}_t\mathbf{h}_i\bigr)$};
+
+\draw[arr] (cls.south) |- ([yshift=3pt]aff.west);
+\draw[arr] (tok.south) -- (aff.north);
+
+\node[dir1, below left=1.2cm and 0.3cm of aff] (d1)
+    {\textbf{View 1:} softmax normalization\\[1pt]
+     \scriptsize$\boldsymbol{\alpha}=\mathrm{softmax}\bigl(\mathbf{a}+(1-\mathbf{m})\cdot(-10^4)\bigr),\;
+       \tilde{\mathbf{c}}=\boldsymbol{\alpha}\,\mathbf{T}$};
+\node[dir2, below right=1.2cm and 0.3cm of aff] (d2)
+    {\textbf{View 2:} sigmoid gating\\[1pt]
+     \scriptsize$\boldsymbol{\beta}=\sigma(\mathbf{a})\odot\mathbf{m},\;
+       \tilde{\mathbf{T}}=(\boldsymbol{\beta}/{\textstyle\sum}\beta_j)\,\mathbf{T}$};
+
+\draw[arr] (aff.south) -- ++(0,-0.4) -| (d1.north);
+\draw[arr] (aff.south) -- ++(0,-0.4) -| (d2.north);
+
+\draw[darr] (msk.south) -- ++(0,-0.5) -| (d2.north)
+    node[lbl, pos=0.62, right=4pt, fill=white]
+    {\normalsize$\mathbf{m}$};
+\draw[darr] (msk.south) -- ++(0,-2.4) -- ++(-6,0) |- (d1.east)
+    node[lbl, pos=0.72, above=3pt, fill=white]
+    {\normalsize$\mathbf{m}$};
+
+\node[combine, below=2.6cm of aff] (lncat)
+    {LayerNorm $+$ Concat\quad
+     \scriptsize$\mathbf{f}=\bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
+       \mathrm{LN}(\tilde{\mathbf{T}})\bigr]\in\mathbb{R}^{2H}$};
+
+\draw[arr] (d1.south) |- ([yshift=-3pt]lncat.west);
+\draw[arr] (d2.south) |- ([yshift=-3pt]lncat.east);
+
+\node[mlp, below=0.6cm of lncat] (mlp)
+    {MLP Classifier\quad
+     \scriptsize Dropout $\to$ Linear$(2H\!\to\!H)$ $\to$
+       GELU $\to$ Dropout $\to$ Linear$(H\!\to\!C)$};
+
+\draw[arr] (lncat.south) -- (mlp.north);
+
+\node[output, below=0.6cm of mlp] (out)
+    {$\hat{y}\in\mathbb{R}^{C}$\quad(logits)};
+
+\draw[arr] (mlp.south) -- (out.north);
+
+\begin{scope}[on background layer]
+  \node[draw=teal!50, dashed, rounded corners=5pt, fill=teal!4,
+        fit=(cls)(tok)(msk), inner sep=5pt,
+        label={[font=\scriptsize\color{teal!70!black}]above:encoder output split}
+       ] {};
+  \node[draw=violet!40, dashed, rounded corners=5pt, fill=violet!3,
+        fit=(aff), inner sep=5pt] {};
+  \node[draw=blue!35, dashed, rounded corners=5pt, fill=blue!3,
+        fit=(d1), inner sep=5pt] {};
+  \node[draw=orange!45, dashed, rounded corners=5pt, fill=orange!3,
+        fit=(d2), inner sep=5pt] {};
+\end{scope}
+\end{tikzpicture}%
+}
+\caption{Dual pooling classification head on top of HelaBERT.
+The encoder output is split into the \texttt{[CLS]} vector $\mathbf{c}$,
+the token sequence $\mathbf{T}$, and a padding mask $\mathbf{m}$.
+A shared affinity vector is computed via additive attention.
+\textbf{View~1} (blue): softmax normalization of the affinity pools the
+token sequence into $\tilde{\mathbf{c}}$.
+\textbf{View~2} (orange): sigmoid gating of the same affinity pools it
+into $\tilde{\mathbf{T}}$.
+Both outputs are layer-normalized, concatenated to $\mathbb{R}^{2H}$,
+and passed through a two-layer MLP to produce class logits.}
+\label{fig:coattn-arch}
+\end{figure*}
