@@ -5,13 +5,13 @@ The standard head (Section~\ref{sec:cls-head}) classifies from the final
 \texttt{[CLS]} state alone. Under masked language modelling this state
 is never read by the pre-training loss: \texttt{[CLS]} is never masked,
 so its final-layer vector receives no direct training signal and
-becomes a sequence summary only during fine-tuning. The final states of
-content tokens, by contrast, are what the pre-training loss reads
-whenever those tokens are masked. We therefore propose a \textbf{dual
-pooling} head that keeps the \texttt{[CLS]} vector and adds two
-summaries of the content tokens with deliberately different inductive
-biases: a learned, selective attention pooling guided by
-\texttt{[CLS]}, and a uniform, parameter-free mean pooling.
+becomes a sequence summary only during fine-tuning; the loss reads
+final states only at the content positions chosen for masking. We
+therefore propose a \textbf{dual pooling} head that keeps the
+\texttt{[CLS]} vector and adds two summaries of the content tokens with
+deliberately different inductive biases: a learned, selective attention
+pooling steered by \texttt{[CLS]}, and a uniform, parameter-free mean
+pooling.
 
 Both operations are established. Additive attention
 \citep{bahdanau2015neural} has been used to pool word states for
@@ -20,11 +20,16 @@ embedding \citep{lin2017structured}; classification heads that attend
 over all BERT token states rather than \texttt{[CLS]} alone have also
 been proposed \citep{cunha-sergio-etal-2020-attentively}; and mean
 pooling of token states is a strong sentence representation
-\citep{reimers-gurevych-2019-sentence}. Our contribution is not a new
-pooling operator but a head that (i)~contains the standard head as a
-special case, (ii)~combines two views that differ by construction, and
-(iii)~adds few parameters, so that its effect can be separated from
-added classifier capacity.
+\citep{reimers-gurevych-2019-sentence}. The closest design is ULMFiT's
+concat pooling \citep{howard-ruder-2018-universal}, which concatenates
+the final hidden state of a language model with max- and mean-pooled
+states. Our head follows the same pattern for a bidirectional encoder:
+it keeps the \texttt{[CLS]} state, so it contains the standard head, and
+pairs a uniform mean with a selective view. It differs in the selective
+view, which is learned rather than a max: attention pooling whose
+context vector \texttt{[CLS]} sets for each input. The head adds few
+parameters, so its effect can be separated from added classifier
+capacity, and our ablations compare it with max pooling directly.
 % Suggested footnote for a revised version (decide before use):
 % An earlier version of this paper pooled both views from one shared
 % score vector and discarded the [CLS] vector; Appendix~X compares the
@@ -49,13 +54,12 @@ in BERT, \texttt{[SEP]} mostly serves as a no-op attention target
 both segments.
 
 \paragraph{View 1: \texttt{[CLS]}-guided attention pooling.}
-Each content token is scored against $\mathbf{c}$ with additive
-attention, and the token states are pooled under a softmax over the
-content tokens:
+Each content token is scored against a context vector that
+$\mathbf{c}$ sets, and the token states are pooled under a softmax over
+the content tokens:
 \begin{align}
-  s_i &= \mathbf{w}^{\top}
-         \tanh\bigl(\mathbf{W}_k\mathbf{h}_i + \mathbf{W}_q\mathbf{c}
-         + \mathbf{b}\bigr),
+  s_i &= \bigl(\mathbf{w} + \mathbf{W}_q\mathbf{c}\bigr)^{\top}
+         \tanh\bigl(\mathbf{W}_k\mathbf{h}_i + \mathbf{b}\bigr),
   \label{eq:dp-score} \\
   \alpha_i &= \frac{m_i \exp(s_i)}{\sum_{j} m_j \exp(s_j)},
   \label{eq:dp-alpha} \\
@@ -63,9 +67,13 @@ content tokens:
   \label{eq:dp-att}
 \end{align}
 where $\mathbf{W}_k, \mathbf{W}_q \in \mathbb{R}^{d \times H}$ and
-$\mathbf{b}, \mathbf{w} \in \mathbb{R}^{d}$ are learned, with $d = H/4$.
-In practice the masked softmax sets $s_i$ to the most negative FP32
-value wherever $m_i = 0$ before a standard softmax.
+$\mathbf{b}, \mathbf{w} \in \mathbb{R}^{d}$ are learned, with $d = H/4$,
+and $\mathbf{W}_q$ starts at zero. With $\mathbf{W}_q = \mathbf{0}$ this
+is the attention pooling of hierarchical attention networks
+\citep{yang-etal-2016-hierarchical}, whose one learned context vector
+$\mathbf{w}$ serves every input; here $\mathbf{c}$ moves it for each
+input. In practice the masked softmax sets $s_i$ to the most negative
+FP32 value wherever $m_i = 0$ before a standard softmax.
 
 \paragraph{View 2: mean pooling.}
 The content tokens are averaged with equal weights:
@@ -98,38 +106,52 @@ Write the weight of the linear layer in Eq.~\eqref{eq:dp-out} as
 $[\mathbf{U}_{c}\ \mathbf{U}_{\mathrm{att}}\ \mathbf{U}_{\mathrm{avg}}]$.
 With $\mathbf{U}_{\mathrm{att}} = \mathbf{U}_{\mathrm{avg}} = \mathbf{0}$,
 the head computes exactly the standard head of
-Section~\ref{sec:cls-head}, so the pooled views can only add to
-$\mathbf{c}$. Any loss against the standard head must then come from
-optimisation, not from the function class.
+Section~\ref{sec:cls-head}. A shortfall against the standard head
+therefore cannot come from an inability to represent it: it would come
+from optimisation or overfitting.
 
 \paragraph{Two views that differ by construction.}
 The views share no parameters and no scores. Softmax normalisation makes
 positions compete, so $\mathbf{p}_{\mathrm{att}}$ can concentrate on a
 few decisive tokens, such as negators and intensifiers in sentiment,
-with $\mathbf{c}$ setting which tokens matter for the input at hand.
-$\mathbf{p}_{\mathrm{avg}}$ weights every content token equally, so
-evidence spread across a long input, as in writing style, is kept, and
-having no parameters it cannot overfit a small training set. With
-standard initialisation the scores $s_i$ are close to uniform at the
-start of training, so $\mathbf{p}_{\mathrm{att}}$ starts out as a mean
-and becomes selective only as far as the training signal moves it.
+with $\mathbf{c}$ setting the context vector, and so which tokens score
+highest, for the input at hand. $\mathbf{p}_{\mathrm{avg}}$ weights
+every content token equally, so evidence spread across a long input, as
+in writing style, is kept, and it adds no scoring parameters. With
+$\mathbf{W}_q = \mathbf{0}$ and standard initialisation the scores $s_i$
+are close to uniform at the start of training, so
+$\mathbf{p}_{\mathrm{att}}$ starts out close to the mean and becomes
+selective only as far as the training signal moves it.
+
+\paragraph{Why $\mathbf{c}$ sets the context vector.}
+Adding $\mathbf{W}_q\mathbf{c}$ inside the $\tanh$, as in additive
+attention with a query \citep{bahdanau2015neural}, would give it the
+same value for every token of an input. Where $\tanh$ is close to
+linear, it would then add the same constant to every $s_i$, which the
+softmax cancels, so $\mathbf{c}$ could change which tokens score highest
+only through the curvature of $\tanh$. In Eq.~\eqref{eq:dp-score},
+$\mathbf{c}$ instead sets the weight of each of the $d$ features
+$\tanh(\mathbf{W}_k\mathbf{h}_i + \mathbf{b})$, so it changes the
+ranking directly.
 
 \paragraph{No temperature scaling.}
 A temperature on $s_i$ would be redundant, since it is absorbed into the
-norm of the learned vector $\mathbf{w}$. The $1/\sqrt{d}$ factor of
-dot-product attention offsets the variance of a sum of $d$ products of
-unbounded terms; here $\tanh$ bounds every term, and with the default
-initialisation $w_j \sim \mathcal{U}(-1/\sqrt{d}, 1/\sqrt{d})$,
+scale of the learned $\mathbf{w}$ and $\mathbf{W}_q$. The $1/\sqrt{d}$
+factor of dot-product attention offsets the variance of a sum of $d$
+products of unbounded terms; here $\tanh$ bounds every term, and at
+initialisation, with $\mathbf{W}_q = \mathbf{0}$ and the default
+$w_j \sim \mathcal{U}(-1/\sqrt{d}, 1/\sqrt{d})$,
 $\mathrm{Var}(s_i) \le 1/3$ for any $d$.
 
 \paragraph{Layer normalisation of the pooled views.}
 The encoder's final layer normalisation fixes the scale of every
 $\mathbf{h}_i$, and hence of $\mathbf{c}$, but an average of vectors
-that point in different directions is shorter than its parts.
-$\mathrm{LN}_1$ and $\mathrm{LN}_2$ return both pooled views to the
-scale of $\mathbf{c}$, so no block of $\mathbf{f}$ dominates the
-classifier at the start of training. $\mathbf{c}$ is not normalised
-again, which keeps the standard head as a special case.
+that point in different directions is shorter than its parts, by an
+amount that depends on the input. $\mathrm{LN}_1$ and $\mathrm{LN}_2$
+put both pooled views on a fixed scale (unit variance at
+initialisation), whatever the length and spread of the input.
+$\mathbf{c}$ is not normalised again, which keeps the standard head as a
+special case.
 
 \paragraph{Parameter cost.}
 The classifier stays linear, so the only new non-linear parameters are
@@ -182,8 +204,8 @@ and $2HC$ classifier weights, about $H^2/2$ in total for $d = H/4$:
 \node[lbl, font=\small] (v1t) at (-0.4,-3.05)
   {\textbf{View 1:} \texttt{[CLS]}-guided attention pooling};
 \node[lbl, below=1pt of v1t, align=center] (v1f)
-  {$s_i = \mathbf{w}^{\!\top}\tanh(\mathbf{W}_k\mathbf{h}_i
-     + \mathbf{W}_q\mathbf{c} + \mathbf{b})$\\[2pt]
+  {$s_i = (\mathbf{w} + \mathbf{W}_q\mathbf{c})^{\!\top}
+     \tanh(\mathbf{W}_k\mathbf{h}_i + \mathbf{b})$\\[2pt]
    $\boldsymbol{\alpha} = \mathrm{softmax}_{m}(\mathbf{s}),\quad
     \mathbf{p}_{\mathrm{att}} = \textstyle\sum_i \alpha_i \mathbf{h}_i$};
 \coordinate (v1b) at ($(v1f.south)+(-1.6,-0.72)$);
@@ -242,8 +264,8 @@ and $2HC$ classifier weights, about $H^2/2$ in total for $d = H/4$:
 \end{tikzpicture}
 \caption{Dual pooling classification head. The \texttt{[CLS]} state
 $\mathbf{c}$ is kept as it is (teal). \textbf{View~1} (blue) scores each
-content token against $\mathbf{c}$ and pools with a softmax, so a few
-tokens can dominate. \textbf{View~2} (orange) averages the content
+content token with a context vector that $\mathbf{c}$ sets, and pools
+with a softmax, so a few tokens can dominate. \textbf{View~2} (orange) averages the content
 tokens uniformly and has no parameters. \texttt{[CLS]}, \texttt{[SEP]}
 and padding have $m_i = 0$ and are excluded from both views. The bars
 sketch the pooling weights over $\mathbf{h}_1, \ldots, \mathbf{h}_5$.
