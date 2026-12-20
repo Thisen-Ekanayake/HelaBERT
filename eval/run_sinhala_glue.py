@@ -287,23 +287,32 @@ def set_head(model, a, num_labels):
     return sum(params[n].numel() for n in names)
 
 
-def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32):
+def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_examples=512):
     """pool_stats of the best checkpoint over the test set, tokenised as the harness does (truncated at 512).
     Returns (summary for results.json, per-example lists for test_predictions.json). pred_agree (pred_max_abs_diff
-    for STS) compares this pass's predictions with the harness's, as a check that both read the same model."""
+    for STS) compares this pass's predictions with the harness's, as a check that both read the same model.
+    With the query (u = w + W_q c), a second pass over the first steer_examples test inputs replaces each input's u
+    by the test-set mean u and measures how much attention mass moves (steer_tv); context_dispersion is
+    sqrt(mean |u - mean u|^2) / |mean u| over the test set."""
     mdl = best.model
     mdl.eval()
     dev = next(mdl.parameters()).device
-    per = {}
-    for s in range(0, len(to_predict), batch_size):
-        chunk = to_predict[s:s + batch_size]
-        texts = ([x[0] for x in chunk], [x[1] for x in chunk]) if isinstance(chunk[0], (list, tuple)) else (chunk,)
-        enc = best.tokenizer(*texts, truncation=True, max_length=best.args.max_seq_length, padding=True,
-                             return_tensors="pt")
-        with torch.autocast("cuda", dtype=torch.float16, enabled=dev.type == "cuda"):
-            st = pool_stats(mdl, enc["input_ids"].to(dev), enc["attention_mask"].to(dev))
-        for k, v in st.items():
-            per.setdefault(k, []).extend(v)
+
+    def stats(items, **kw):
+        per = {}
+        for s in range(0, len(items), batch_size):
+            chunk = items[s:s + batch_size]
+            texts = ([x[0] for x in chunk], [x[1] for x in chunk]) if isinstance(chunk[0], (list, tuple)) else (chunk,)
+            enc = best.tokenizer(*texts, truncation=True, max_length=best.args.max_seq_length, padding=True,
+                                 return_tensors="pt")
+            with torch.autocast("cuda", dtype=torch.float16, enabled=dev.type == "cuda"):
+                st = pool_stats(mdl, enc["input_ids"].to(dev), enc["attention_mask"].to(dev), **kw)
+            for k, v in st.items():
+                per.setdefault(k, []).append(v) if k == "context" else per.setdefault(k, []).extend(v)
+        return per
+
+    steer = getattr(mdl.head, "query", None) is not None                    # only heads with the attention view
+    per = stats(to_predict, return_context=steer)                            # have a query (None for G)
     if kind == "reg":
         summ = {"pred_max_abs_diff": float(np.max(np.abs(np.array(per["pred"], float) - np.array(preds, float))))}
     else:
@@ -311,7 +320,13 @@ def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32):
         summ = {"pred_agree": float(np.mean([str(x) == str(y) for x, y in zip(ours, preds)]))}
     n = np.array(per["n_content"], float)
     summ.update(n_content_mean=float(n.mean()), n_content_median=float(np.median(n)))
-    for k in ("alpha_entropy", "alpha_eff", "alpha_max", "query_ratio"):
+    if steer:
+        ctx = torch.cat(per.pop("context"))                                   # (n_test, d)
+        u_bar = ctx.mean(0)
+        summ["context_dispersion"] = float((ctx - u_bar).norm(dim=1).pow(2).mean().sqrt() / u_bar.norm())
+        summ["context_cos_mean"] = float(torch.nn.functional.cosine_similarity(ctx, u_bar[None], dim=1).mean())
+        per["steer_tv"] = stats(to_predict[:steer_examples], mean_context=u_bar)["steer_tv"]  # first examples only
+    for k in ("alpha_entropy", "alpha_eff", "alpha_max", "query_ratio", "steer_tv"):
         if k in per:
             v = np.array(per[k], float)
             summ.update({f"{k}_mean": float(np.nanmean(v)), f"{k}_median": float(np.nanmedian(v))})

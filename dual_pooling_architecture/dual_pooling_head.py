@@ -148,8 +148,13 @@ class DualPoolingHead(nn.Module):
     def extra_repr(self) -> str:
         return f"views={self.views}, query={self.query_mode!r}"
 
-    def features(self, hidden: torch.Tensor, pool_mask: torch.Tensor):
+    def context_vector(self, c: torch.Tensor) -> torch.Tensor:
+        """u = w + W_q c, (B, d); without the query, w, (d,)."""
+        return self.context if self.query is None else self.context + self.query(c)
+
+    def features(self, hidden: torch.Tensor, pool_mask: torch.Tensor, context: Optional[torch.Tensor] = None):
         """The blocks of f, one per view (each (B, H)), and alpha ((B, n), or None without the attention view).
+        context replaces the context vector u ((B, d) or (d,)), for diagnostics.
 
         The softmax and the three poolings run in fp32, also under fp16 autocast. A row with no content token
         pools to zeros in every view."""
@@ -162,7 +167,7 @@ class DualPoolingHead(nn.Module):
             h = hidden.float()
         if "attn" in self.views:
             t = torch.tanh(self.key(hidden))                                     # (B, n, d)
-            u = self.context if self.query is None else self.context + self.query(c)   # (d,) or (B, d)
+            u = self.context_vector(c) if context is None else context           # (B, d) or (d,)
             s = (t.float() * u.float().unsqueeze(-2)).sum(-1)                   # (B, n)
             s = s.masked_fill(~m, torch.finfo(s.dtype).min)
             alpha = torch.softmax(s, dim=-1) * m
@@ -283,7 +288,8 @@ class DualPoolingClassifier(nn.Module):
 
 
 @torch.no_grad()
-def pool_stats(model: DualPoolingClassifier, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> dict:
+def pool_stats(model: DualPoolingClassifier, input_ids: torch.Tensor, attention_mask: torch.Tensor,
+               mean_context: Optional[torch.Tensor] = None, return_context: bool = False) -> dict:
     """Per-example diagnostics for one batch, in eval mode (call model.eval() first). Lists of length B:
       n_content       content tokens
       pred            argmax class, or the regression value
@@ -291,8 +297,12 @@ def pool_stats(model: DualPoolingClassifier, input_ids: torch.Tensor, attention_
       alpha_eff       exp(H(alpha)), the effective number of pooled tokens
       alpha_max       the largest weight
       query_ratio     |W_q c| / |w|: how far c moves the context vector (query "cls" only)
+      steer_tv        with mean_context (d,), e.g. the test-set mean of u: the total variation between alpha under
+                      this input's u and under mean_context, i.e. the share of attention mass that moves because u
+                      depends on this input's c (0: c only acts as a constant bias on u)
       logit_<view>    that view's block of the linear classifier applied to its features, U_v f_v (C values each),
                       for the analysis of how much the logits lean on each view (linear classifier only)
+    With return_context, "context" holds the context vectors u as a (B, d) float tensor (not a list).
     """
     model.check_inputs(input_ids)
     head = model.head
@@ -312,6 +322,11 @@ def pool_stats(model: DualPoolingClassifier, input_ids: torch.Tensor, attention_
         if head.query is not None:
             qc = head.query(hidden[:, 0]).float()
             out["query_ratio"] = (qc.norm(dim=-1) / head.context.float().norm()).tolist()
+            if mean_context is not None:
+                alpha_bar = head.features(hidden, m, context=mean_context.to(hidden.device))[1]
+                out["steer_tv"] = (0.5 * (alpha - alpha_bar).abs().sum(1)).tolist()
+        if return_context:
+            out["context"] = head.context_vector(hidden[:, 0]).float().expand(len(hidden), -1).cpu()
     if isinstance(head.classifier, nn.Linear):
         W, H = head.classifier.weight.float(), hidden.shape[-1]
         for j, (v, blk) in enumerate(zip(head.views, blocks)):
