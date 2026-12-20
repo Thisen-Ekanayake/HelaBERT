@@ -26,6 +26,12 @@ Not method-relevant, changed for disk/speed only: no intermediate checkpoints, n
 Models load with trust_remote_code=True: HelaBERT folders from eval/make_hf_model.py carry HelaBertTokenizer
 (eval/tokenization_helabert.py), which adds [CLS]/[SEP] like the pretraining windows. Folders packaged before that
 fix used plain BertGenerationTokenizer, so SA/OLD/NHP/STS ran without [CLS]/[SEP] (NER/OTD add them in the GLUE code).
+Such a folder still loads under trust_remote_code=True, so every tokenizer loaded here (the model's, and the best
+checkpoint's before the test predictions) must give [CLS] a [SEP] and [CLS] a [SEP] b [SEP], or the run stops.
+
+Output: <out>/<model folder name>/<task>/results.json, rewritten after every run ("complete" stays false until the
+last one), and one run<i>/ folder per run. A task folder that already holds anything is refused unless --overwrite
+is given, which deletes that folder before the task runs.
 
 Usage (from the project root):
   eval/.venv/bin/python eval/run_sinhala_glue.py --task sa --model eval/models/helabert_base
@@ -33,6 +39,7 @@ Usage (from the project root):
 """
 import argparse
 import ast
+import gc
 import json
 import os
 import shutil
@@ -201,10 +208,57 @@ def make_args(cls, task, model_dir, out_dir, a):
     return args
 
 
+# ---------------------------------------------------------------- checks and output
+
+FRAMING_TEXTS = ("මම ගෙදර යමි", "කොළඹ නගරය")  # any two texts
+
+
+def check_framing(tokenizer, path, log=False):
+    """Stop unless the tokenizer frames inputs like the pretraining windows: [CLS] a [SEP] and [CLS] a [SEP] b [SEP].
+    The text tasks get this from the tokenizer; the token tasks build it from its cls_token / sep_token."""
+    a, b = FRAMING_TEXTS
+    cls, sep = tokenizer.cls_token_id, tokenizer.sep_token_id
+    ids_a, ids_b = (tokenizer.convert_tokens_to_ids(tokenizer.tokenize(t)) for t in (a, b))
+    want = ([cls] + ids_a + [sep], [cls] + ids_a + [sep] + ids_b + [sep])
+    got = (tokenizer(a)["input_ids"], tokenizer(a, b)["input_ids"])
+    if None in (cls, sep) or tokenizer.unk_token_id in (cls, sep) or got != want:
+        sys.exit(f"{path}: {type(tokenizer).__name__} does not frame inputs as [CLS] a [SEP] b [SEP]; a pair comes "
+                 f"out as {tokenizer.convert_ids_to_tokens(got[1])}. Repackage it with eval/make_hf_model.py.")
+    if log:
+        print(f"   {type(tokenizer).__name__}: inputs framed as {tokenizer.cls_token} a {tokenizer.sep_token} b "
+              f"{tokenizer.sep_token}", flush=True)
+
+
+def free_gpu():
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+def task_dir_of(a, task):
+    return os.path.join(a.out, os.path.basename(os.path.normpath(a.model)), task)
+
+
+def write_results(task_dir, task, metric, runs, a):
+    """Write <task_dir>/results.json for the runs so far; "complete" is false until all a.runs runs are in."""
+    vals = np.array([r["test"][metric] for r in runs])
+    summary = {"task": task, "model": os.path.abspath(a.model), "metric": metric, "runs": runs,
+               "complete": len(runs) == a.runs,
+               "mean": float(vals.mean()), "std": float(vals.std()), "max": float(vals.max()),  # std: ddof=0
+               "settings": {"lr": 2e-5, "batch": 32, "epochs": a.epochs, "warmup_ratio": 0.06, "weight_decay": 1e-8,
+                            "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train}}
+    path = os.path.join(task_dir, "results.json")
+    with open(path + ".tmp", "w") as f:  # write, then rename: a crash never leaves a half-written file
+        json.dump(summary, f, indent=1)
+    os.replace(path + ".tmp", path)
+    return summary
+
+
 def run_task(task, a):
     kind, labels_list, num_labels, _, metric = TASK_CFG[task]
-    model_tag = os.path.basename(os.path.normpath(a.model))
-    task_dir = os.path.join(a.out, model_tag, task)
+    task_dir = task_dir_of(a, task)
+    if a.overwrite and os.path.isdir(task_dir):
+        print(f"== {task}: --overwrite, deleting {task_dir}", flush=True)
+        shutil.rmtree(task_dir)  # without --overwrite, main() refuses a task folder that holds anything
     os.makedirs(task_dir, exist_ok=True)
     cuda = torch.cuda.is_available()
 
@@ -222,8 +276,6 @@ def run_task(task, a):
     for i in range(a.runs):
         t0 = time.time()
         out_dir = os.path.join(task_dir, f"run{i}")
-        if os.path.isdir(out_dir):
-            shutil.rmtree(out_dir)
         seed = 777 * i  # as the scripts: random_state=model_args.manual_seed * i
 
         if kind == "token":
@@ -232,9 +284,13 @@ def run_task(task, a):
             dev = to_word_df([train_sents[j] for j in dev_idx][: a.max_train or None])
             args = make_args(TokenClassificationArgs, task, a.model, out_dir, a)
             model = TokenClassificationModel("auto", a.model, args=args, use_cuda=cuda, trust_remote_code=True)
+            check_framing(model.tokenizer, a.model, log=i == 0)
             model.train_model(tr, eval_df=dev, macro_f1=flat_macro_f1)
+            del model  # off the GPU before the best checkpoint is loaded
+            free_gpu()
             best = TokenClassificationModel("auto", args.best_model_dir, args=args, use_cuda=cuda,
                                             trust_remote_code=True)
+            check_framing(best.tokenizer, args.best_model_dir)
             preds, _ = best.predict(to_predict, split_on_space=False)
             pred_tags = []
             for words, gold, p in zip(to_predict, test_gold, preds):
@@ -256,9 +312,13 @@ def run_task(task, a):
                        else dict(macro_f1=macro_f1, weighted_f1=weighted_f1))
             model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda,
                                             trust_remote_code=True)
+            check_framing(model.tokenizer, a.model, log=i == 0)
             model.train_model(temp_train, eval_df=temp_eval, **metrics)
+            del model  # off the GPU before the best checkpoint is loaded
+            free_gpu()
             best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args,
                                            use_cuda=cuda, trust_remote_code=True)
+            check_framing(best.tokenizer, args.best_model_dir)
             preds, _ = best.predict(to_predict)
             preds = [p.item() if hasattr(p, "item") else p for p in preds]
             if kind == "reg":
@@ -278,19 +338,14 @@ def run_task(task, a):
               f"at step {run['best_dev']['step']} | {run['minutes']} min", flush=True)
         with open(os.path.join(out_dir, "test_predictions.json"), "w") as f:
             json.dump(dump, f)
+        summary = write_results(task_dir, task, metric, runs, a)  # after every run, so a crash keeps finished runs
         shutil.rmtree(args.best_model_dir, ignore_errors=True)  # 440 MB each; scores and predictions are kept
         shutil.rmtree(args.cache_dir, ignore_errors=True)
-        del model, best
-        torch.cuda.empty_cache()
+        del best
+        free_gpu()
 
-    vals = np.array([r["test"][metric] for r in runs])
-    summary = {"task": task, "model": os.path.abspath(a.model), "metric": metric, "runs": runs,
-               "mean": float(vals.mean()), "std": float(vals.std()), "max": float(vals.max()),
-               "settings": {"lr": 2e-5, "batch": 32, "epochs": a.epochs, "warmup_ratio": 0.06, "weight_decay": 1e-8,
-                            "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train}}
-    with open(os.path.join(task_dir, "results.json"), "w") as f:
-        json.dump(summary, f, indent=1)
-    print(f"== {task}: {metric} mean {vals.mean():.4f} std {vals.std():.4f} max {vals.max():.4f}", flush=True)
+    print(f"== {task}: {metric} mean {summary['mean']:.4f} std {summary['std']:.4f} max {summary['max']:.4f}",
+          flush=True)
     return summary
 
 
@@ -302,8 +357,14 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--epochs", type=int, default=5)
     ap.add_argument("--max-train", type=int, default=0, help="smoke test: use only the first N train/dev rows")
+    ap.add_argument("--overwrite", action="store_true", help="delete and redo task folders that already hold results")
     a = ap.parse_args()
-    for t in TASKS if a.task == "all" else a.task.split(","):
+    tasks = TASKS if a.task == "all" else a.task.split(",")
+    taken = [d for d in (task_dir_of(a, t) for t in tasks) if os.path.isdir(d) and os.listdir(d)]
+    if taken and not a.overwrite:
+        sys.exit("not overwriting existing results in:\n  " + "\n  ".join(taken)
+                 + "\npass --overwrite to delete and redo them, or choose another --out")
+    for t in tasks:
         run_task(t, a)
 
 
