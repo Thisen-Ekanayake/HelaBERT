@@ -229,19 +229,22 @@ FRAMING_TEXTS = ("මම ගෙදර යමි", "කොළඹ නගරය")  
 
 
 def check_framing(tokenizer, path, log=False):
-    """Stop unless the tokenizer frames inputs like the pretraining windows: [CLS] a [SEP] and [CLS] a [SEP] b [SEP].
+    """Stop unless the tokenizer frames inputs like the pretraining windows: [CLS] a [SEP] and [CLS] a [SEP] b [SEP],
+    or for RoBERTa-style tokenizers (SinBERT, XLM-R) <s> a </s> and <s> a </s></s> b </s>, as they were pretrained.
     The text tasks get this from the tokenizer; the token tasks build it from its cls_token / sep_token."""
     a, b = FRAMING_TEXTS
     cls, sep = tokenizer.cls_token_id, tokenizer.sep_token_id
     ids_a, ids_b = (tokenizer.convert_tokens_to_ids(tokenizer.tokenize(t)) for t in (a, b))
-    want = ([cls] + ids_a + [sep], [cls] + ids_a + [sep] + ids_b + [sep])
+    single = [cls] + ids_a + [sep]
+    pairs = (single + ids_b + [sep], single + [sep] + ids_b + [sep])  # BERT, RoBERTa
     got = (tokenizer(a)["input_ids"], tokenizer(a, b)["input_ids"])
-    if None in (cls, sep) or tokenizer.unk_token_id in (cls, sep) or got != want:
+    if None in (cls, sep) or tokenizer.unk_token_id in (cls, sep) or got[0] != single or got[1] not in pairs:
         sys.exit(f"{path}: {type(tokenizer).__name__} does not frame inputs as [CLS] a [SEP] b [SEP]; a pair comes "
                  f"out as {tokenizer.convert_ids_to_tokens(got[1])}. Repackage it with eval/make_hf_model.py.")
     if log:
-        print(f"   {type(tokenizer).__name__}: inputs framed as {tokenizer.cls_token} a {tokenizer.sep_token} b "
-              f"{tokenizer.sep_token}", flush=True)
+        mid = tokenizer.sep_token * (2 if got[1] == pairs[1] else 1)
+        print(f"   {type(tokenizer).__name__}: inputs framed as {tokenizer.cls_token} a {tokenizer.sep_token} and "
+              f"{tokenizer.cls_token} a {mid} b {tokenizer.sep_token}", flush=True)
 
 
 def free_gpu():
