@@ -33,6 +33,16 @@ Output: <out>/<model folder name>/<task>/results.json, rewritten after every run
 last one), and one run<i>/ folder per run. A task folder that already holds anything is refused unless --overwrite
 is given, which deletes that folder before the task runs.
 
+Classification heads (--head, sentence-level tasks SA/OLD/NHP/STS only). Without --head the run is exactly as
+before. With --head:
+  - P keeps the harness's head (AutoModelForSequenceClassification: the BERT pooler, which these MLM checkpoints
+    do not have, so it starts random, then a linear layer). A-J replace it with the dual pooling module
+    (dual_pooling_architecture/dual_pooling_head.py, VARIANTS), whose head starts from manual_seed alone.
+  - The RNG is re-seeded with manual_seed right before training, so every head sees the same data order.
+  - --head-lr gives the head's parameters (for P: pooler and classifier) their own peak learning rate.
+  - For A-J, the best checkpoint also gets per-example diagnostics on the test set (alpha entropy, |W_q c| / |w|,
+    each view's logit contribution), saved in run<i>/test_predictions.json and summarised in results.json.
+
 Usage (from the project root):
   eval/.venv/bin/python eval/run_sinhala_glue.py --task sa --model eval/models/helabert_base
   tasks: sa old nhp sts ner otd (or "all")
@@ -42,6 +52,7 @@ import ast
 import gc
 import json
 import os
+import random
 import shutil
 import sys
 import time
@@ -49,6 +60,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.join(ROOT, "eval/Sinhala-GLUE")
 sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(ROOT, "dual_pooling_architecture"))
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -62,6 +74,9 @@ from sinhala_glue.tasks.semantic_textual_similarity.evaluation import pearson_co
 from sinhala_glue.tasks.sentiment_analysis.evaluation import macro_f1, weighted_f1  # noqa: E402
 from sinhala_glue.text_classification.text_classification_model import TextClassificationModel  # noqa: E402
 from sinhala_glue.token_classification.token_classification_model import TokenClassificationModel  # noqa: E402
+from dual_pooling_head import VARIANTS, DualPoolingClassifier, pool_stats  # noqa: E402
+
+HEADS = ["P"] + list(VARIANTS)
 
 DATA = os.path.join(ROOT, "data/sinhala-glue")
 TASKS = ["sa", "old", "nhp", "sts", "ner", "otd"]
@@ -238,6 +253,77 @@ def task_dir_of(a, task):
     return os.path.join(a.out, os.path.basename(os.path.normpath(a.model)), task)
 
 
+# ---------------------------------------------------------------- classification heads (--head)
+
+def seed_all(seed):
+    """Seeds random, numpy, torch and CUDA, as TextClassificationModel.__init__ does."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+def head_param_names(model, head):
+    """The head's parameters: the dual pooling head, or for P the BERT pooler and the classifier."""
+    names = [n for n, _ in model.named_parameters()]
+    if head == "P":
+        return [n for n in names if n.startswith("classifier.") or ".pooler." in n]
+    return [n for n in names if n.startswith("head.")]
+
+
+def set_head(model, a, num_labels):
+    """Puts head a.head on a harness model before training and returns its number of parameters."""
+    seed = model.args.manual_seed
+    if a.head != "P":
+        seed_all(seed)  # the head's initial values depend on manual_seed alone
+        model.model = DualPoolingClassifier.from_pretrained(a.model, num_labels=num_labels, tokenizer=model.tokenizer,
+                                                            **VARIANTS[a.head])
+    names = head_param_names(model.model, a.head)
+    if a.head_lr:
+        model.args.custom_parameter_groups = [{"params": names, "lr": a.head_lr,
+                                               "weight_decay": model.args.weight_decay}]
+    seed_all(seed)  # the same data order for every head
+    params = dict(model.model.named_parameters())
+    return sum(params[n].numel() for n in names)
+
+
+def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32):
+    """pool_stats of the best checkpoint over the test set, tokenised as the harness does (truncated at 512).
+    Returns (summary for results.json, per-example lists for test_predictions.json). pred_agree (pred_max_abs_diff
+    for STS) compares this pass's predictions with the harness's, as a check that both read the same model."""
+    mdl = best.model
+    mdl.eval()
+    dev = next(mdl.parameters()).device
+    per = {}
+    for s in range(0, len(to_predict), batch_size):
+        chunk = to_predict[s:s + batch_size]
+        texts = ([x[0] for x in chunk], [x[1] for x in chunk]) if isinstance(chunk[0], (list, tuple)) else (chunk,)
+        enc = best.tokenizer(*texts, truncation=True, max_length=best.args.max_seq_length, padding=True,
+                             return_tensors="pt")
+        with torch.autocast("cuda", dtype=torch.float16, enabled=dev.type == "cuda"):
+            st = pool_stats(mdl, enc["input_ids"].to(dev), enc["attention_mask"].to(dev))
+        for k, v in st.items():
+            per.setdefault(k, []).extend(v)
+    if kind == "reg":
+        summ = {"pred_max_abs_diff": float(np.max(np.abs(np.array(per["pred"], float) - np.array(preds, float))))}
+    else:
+        ours = [labels_list[p] if labels_list else p for p in per["pred"]]
+        summ = {"pred_agree": float(np.mean([str(x) == str(y) for x, y in zip(ours, preds)]))}
+    n = np.array(per["n_content"], float)
+    summ.update(n_content_mean=float(n.mean()), n_content_median=float(np.median(n)))
+    for k in ("alpha_entropy", "alpha_eff", "alpha_max", "query_ratio"):
+        if k in per:
+            v = np.array(per[k], float)
+            summ.update({f"{k}_mean": float(np.nanmean(v)), f"{k}_median": float(np.nanmedian(v))})
+    head = mdl.head
+    if isinstance(head.classifier, torch.nn.Linear):
+        W, H = head.classifier.weight.detach().float(), mdl.encoder.config.hidden_size
+        for j, v in enumerate(head.views):
+            summ[f"logit_spread_{v}"] = float(np.array(per[f"logit_{v}"]).std(0).mean())  # over examples, mean of C
+            summ[f"weight_norm_{v}"] = float(W[:, j * H:(j + 1) * H].norm())
+    return summ, per
+
+
 def write_results(task_dir, task, metric, runs, a):
     """Write <task_dir>/results.json for the runs so far; "complete" is false until all a.runs runs are in."""
     vals = np.array([r["test"][metric] for r in runs])
@@ -245,7 +331,8 @@ def write_results(task_dir, task, metric, runs, a):
                "complete": len(runs) == a.runs,
                "mean": float(vals.mean()), "std": float(vals.std()), "max": float(vals.max()),  # std: ddof=0
                "settings": {"lr": 2e-5, "batch": 32, "epochs": a.epochs, "warmup_ratio": 0.06, "weight_decay": 1e-8,
-                            "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train}}
+                            "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train,
+                            "head": a.head, "head_lr": a.head_lr}}
     path = os.path.join(task_dir, "results.json")
     with open(path + ".tmp", "w") as f:  # write, then rename: a crash never leaves a half-written file
         json.dump(summary, f, indent=1)
@@ -275,6 +362,7 @@ def run_task(task, a):
     runs = []
     for i in range(a.runs):
         t0 = time.time()
+        extra = {}  # head, its size and its diagnostics (--head only)
         out_dir = os.path.join(task_dir, f"run{i}")
         seed = 777 * i  # as the scripts: random_state=model_args.manual_seed * i
 
@@ -313,12 +401,19 @@ def run_task(task, a):
             model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda,
                                             trust_remote_code=True)
             check_framing(model.tokenizer, a.model, log=i == 0)
+            if a.head:
+                extra["n_head_params"] = set_head(model, a, num_labels)
+                if i == 0:
+                    print(f"   head {a.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
+                          f", head lr {a.head_lr or args.learning_rate}", flush=True)
             model.train_model(temp_train, eval_df=temp_eval, **metrics)
             del model  # off the GPU before the best checkpoint is loaded
             free_gpu()
             best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args,
                                            use_cuda=cuda, trust_remote_code=True)
             check_framing(best.tokenizer, args.best_model_dir)
+            if a.head and a.head != "P":  # the harness reloads its own head class; put the trained one back
+                best.model = DualPoolingClassifier.from_pretrained(args.best_model_dir)
             preds, _ = best.predict(to_predict)
             preds = [p.item() if hasattr(p, "item") else p for p in preds]
             if kind == "reg":
@@ -327,15 +422,19 @@ def run_task(task, a):
             else:
                 scores = {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
             dump = {"pred": preds}
+            if a.head and a.head != "P":
+                extra["diagnostics"], dump["diag"] = diagnose(best, to_predict, preds, kind, labels_list)
 
         progress = pd.read_csv(os.path.join(out_dir, "training_progress_scores.csv"))
         best_row = progress.loc[progress[metric].idxmax()]
         run = {"run": i, "split_seed": seed, "test": {k: float(v) for k, v in scores.items()},
                "best_dev": {"step": int(best_row["global_step"]), metric: float(best_row[metric])},
-               "minutes": round((time.time() - t0) / 60, 1)}
+               "minutes": round((time.time() - t0) / 60, 1), **extra}
         runs.append(run)
         print(f"   run {i}: test {metric} {scores[metric]:.4f} | best dev {metric} {run['best_dev'][metric]:.4f} "
               f"at step {run['best_dev']['step']} | {run['minutes']} min", flush=True)
+        if "diagnostics" in extra:
+            print("   diagnostics: " + ", ".join(f"{k} {v:.4g}" for k, v in extra["diagnostics"].items()), flush=True)
         with open(os.path.join(out_dir, "test_predictions.json"), "w") as f:
             json.dump(dump, f)
         summary = write_results(task_dir, task, metric, runs, a)  # after every run, so a crash keeps finished runs
@@ -358,8 +457,16 @@ def main():
     ap.add_argument("--epochs", type=int, default=5)
     ap.add_argument("--max-train", type=int, default=0, help="smoke test: use only the first N train/dev rows")
     ap.add_argument("--overwrite", action="store_true", help="delete and redo task folders that already hold results")
+    ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
+                                                  "+ linear), A-J = dual pooling variants (VARIANTS)")
+    ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
+                                                  "2e-5); needs --head")
     a = ap.parse_args()
     tasks = TASKS if a.task == "all" else a.task.split(",")
+    if a.head and any(TASK_CFG[t][0] == "token" for t in tasks):
+        sys.exit("--head applies to the sentence-level tasks only (sa old nhp sts)")
+    if a.head_lr and not a.head:
+        sys.exit("--head-lr needs --head")
     taken = [d for d in (task_dir_of(a, t) for t in tasks) if os.path.isdir(d) and os.listdir(d)]
     if taken and not a.overwrite:
         sys.exit("not overwriting existing results in:\n  " + "\n  ".join(taken)
