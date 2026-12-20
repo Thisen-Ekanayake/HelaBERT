@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Runs the dual pooling experiment jobs on the lab server, one at a time, and survives crashes and reboots.
+
+    run_queue.py                       run the jobs of the queue files listed in ACTIVE_QUEUES (re-read every job)
+    run_queue.py QUEUE [QUEUE ...]     run the jobs of these queue files, in order
+    run_queue.py --pending [QUEUE ...] exit 0 if a job is pending, 1 if none (resume.sh uses it); runs nothing
+
+Queue file: one job per line, '#' starts a comment (gen_queue.py writes them):
+    tier  model                task  head  head_lr  runs  max_train
+    T1    helabert_small_new   sa    F     -        5     0
+Each job is one call of eval/run_sinhala_glue.py:
+    --model repo/eval/models/<model> --task <task> --head <head> [--head-lr <head_lr>] --runs <runs>
+    [--max-train <max_train>] --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train>] --resume
+so results land in outputs/<tier>/<head dir>/<model>/<task>/results.json, and the job's output is appended to
+logs/<tier>/<model>_<task>_<head dir>.log.
+
+Crash safety (resume.sh restarts this queue from cron after a reboot or a crash):
+- One queue at a time: an flock on /dev/shm/helabert_dp_queue.lock (a reboot empties /dev/shm). A second queue
+  exits at once, and so does one started while a runner from a killed queue is still going.
+- A job whose results.json says "complete" is skipped. Every other job runs with --resume: the runs it finished
+  before a crash are kept and it goes on from the next run. Each run re-seeds, so the numbers are the same as
+  without the crash.
+- A job that fails (an error, or its process killed, e.g. by the OOM killer) is retried on later passes,
+  MAX_TRIES times in all (counts in logs/failures.json, kept across restarts). A job stopped together with the
+  queue (shutdown, reboot, kill of the queue) is not counted, and a power loss leaves no record at all.
+- SIGTERM/SIGINT/SIGHUP to the queue stop its job first (so no runner is left without a queue), then the queue.
+- Before each job the queue waits until the GPU is visible (after a boot the driver can come up late) and while
+  other users' processes hold more than 2 GB of GPU memory.
+- STOP: touch $DP/STOP to stop after the current job; resume.sh does not restart the queue while STOP exists.
+Events (start, done, fail, waits, stops) go to logs/queue_events.log.
+"""
+import datetime
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+DP = "/mnt/data-new/helabert_dual_pooling"
+REPO = os.path.join(DP, "repo")
+PY = os.path.join(DP, "venv/bin/python")
+EVENTS = os.path.join(DP, "logs/queue_events.log")
+FAILURES = os.path.join(DP, "logs/failures.json")
+ACTIVE = os.path.join(DP, "ACTIVE_QUEUES")
+LOCK = "/dev/shm/helabert_dp_queue.lock"
+MAX_TRIES = 3
+child = None
+
+
+def now():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def event(msg):
+    with open(EVENTS, "a") as f:
+        f.write(f"[{now()}] {msg}\n")
+
+
+def queue_files(args):
+    if args:
+        return args
+    with open(ACTIVE) as f:
+        return [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def read_jobs(paths):
+    jobs = []
+    for path in paths:
+        if not os.path.isfile(os.path.join(DP, path)):
+            print(f"queue file {path} not found, skipped", file=sys.stderr)
+            continue
+        for line in open(os.path.join(DP, path)):
+            line = line.split("#")[0].split()
+            if not line:
+                continue
+            tier, model, task, head, head_lr, runs, max_train = line
+            head_dir = f"head_{head}" + (f"_hlr{head_lr}" if head_lr != "-" else "") + \
+                       (f"_smoke{max_train}" if max_train != "0" else "")
+            out = os.path.join(DP, "outputs", tier, head_dir)
+            args = ["--model", os.path.join(REPO, "eval/models", model), "--task", task, "--head", head,
+                    "--runs", runs, "--out", out, "--resume"]
+            if head_lr != "-":
+                args += ["--head-lr", head_lr]
+            if max_train != "0":
+                args += ["--max-train", max_train]
+            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args,
+                         "results": os.path.join(out, model, task, "results.json"),
+                         "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
+    return jobs
+
+
+def complete(job):
+    try:
+        with open(job["results"]) as f:
+            return bool(json.load(f).get("complete"))
+    except (OSError, ValueError):
+        return False
+
+
+def failures():
+    try:
+        with open(FAILURES) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def add_failure(job_id):
+    counts = failures()
+    counts[job_id] = counts.get(job_id, 0) + 1
+    with open(FAILURES + ".tmp", "w") as f:
+        json.dump(counts, f, indent=1)
+    os.replace(FAILURES + ".tmp", FAILURES)
+    return counts[job_id]
+
+
+def pending(paths):
+    counts = failures()
+    return [j for j in read_jobs(paths) if not complete(j) and counts.get(j["id"], 0) < MAX_TRIES]
+
+
+def gpu_visible():
+    try:
+        return subprocess.run(["nvidia-smi", "-L"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def other_gpu_mib():
+    """GPU memory held by processes that are not ours (MiB)."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    total = 0
+    for row in out.strip().splitlines():
+        pid, mib = (x.strip() for x in row.split(","))
+        try:
+            mine = os.stat(f"/proc/{pid}").st_uid == os.getuid()
+        except OSError:
+            mine = False  # another user's process (its /proc entry may be hidden), or gone
+        if not mine:
+            total += int(mib)
+    return total
+
+
+def runner_alive():
+    """A run_sinhala_glue.py of ours that is not our child, e.g. left over from a queue killed with SIGKILL."""
+    out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", r"^[^ ]*python[^ ]* eval/run_sinhala_glue\.py"],
+                         capture_output=True, text=True).stdout.split()
+    return [p for p in out if child is None or int(p) != child.pid]
+
+
+def stop(signum, _frame):
+    if child is not None and child.poll() is None:
+        event(f"signal {signum}: stopping the running job (pid {child.pid}) first")
+        child.terminate()
+        try:
+            child.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+    event(f"queue stopped by signal {signum}")
+    sys.exit(128 + signum)
+
+
+def wait_for(condition, message, every=30):
+    waited = False
+    while not condition():
+        if not waited:
+            event(f"waiting: {message}")
+            waited = True
+        time.sleep(every)
+    if waited:
+        event("waiting over")
+
+
+def main():
+    global child
+    args = sys.argv[1:]
+    if args[:1] == ["--pending"]:
+        sys.exit(0 if pending(queue_files(args[1:])) else 1)
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another queue is running", file=sys.stderr)
+        sys.exit(0)
+    if runner_alive():
+        print("a runner of a killed queue is still going; not starting", file=sys.stderr)
+        sys.exit(0)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, stop)
+    with open(os.path.join(DP, "queue.pid"), "w") as f:
+        f.write(f"{os.getpid()} {now()} {' '.join(args) or 'ACTIVE_QUEUES'}\n")
+    event(f"queue start (pid {os.getpid()}): {' '.join(queue_files(args))}")
+    while True:
+        if os.path.exists(os.path.join(DP, "STOP")):
+            event("STOP file found, queue stops")
+            break
+        todo = pending(queue_files(args))
+        if not todo:
+            event("queue empty, done")
+            break
+        job = todo[0]
+        wait_for(gpu_visible, "no GPU visible (driver not up yet?)")
+        wait_for(lambda: other_gpu_mib() <= 2048, "other users' processes hold more than 2 GB of GPU memory", 60)
+        os.makedirs(os.path.dirname(job["log"]), exist_ok=True)
+        event(f"start {job['id']}")
+        t0 = time.time()
+        with open(job["log"], "a") as log:
+            log.write(f"\n[{now()}] {PY} eval/run_sinhala_glue.py {' '.join(job['args'])}\n")
+            log.flush()
+            child = subprocess.Popen([PY, "eval/run_sinhala_glue.py", *job["args"]], cwd=REPO, stdout=log,
+                                     stderr=subprocess.STDOUT)
+            rc = child.wait()
+            child = None
+        minutes = (time.time() - t0) / 60
+        if rc == 0 and complete(job):
+            event(f"done  {job['id']} ({minutes:.1f} min)")
+        else:  # a stop of the queue itself never gets here (stop() exits first), so this is the job's own failure
+            n = add_failure(job["id"])
+            why = f"killed by signal {-rc}" if rc < 0 else f"exit {rc}"
+            event(f"FAIL  {job['id']} ({why}, {minutes:.1f} min, failure {n} of {MAX_TRIES}), see {job['log']}")
+
+
+if __name__ == "__main__":
+    main()

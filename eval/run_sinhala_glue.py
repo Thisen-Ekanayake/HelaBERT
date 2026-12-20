@@ -31,7 +31,9 @@ checkpoint's before the test predictions) must give [CLS] a [SEP] and [CLS] a [S
 
 Output: <out>/<model folder name>/<task>/results.json, rewritten after every run ("complete" stays false until the
 last one), and one run<i>/ folder per run. A task folder that already holds anything is refused unless --overwrite
-is given, which deletes that folder before the task runs.
+is given, which deletes that folder before the task runs, or --resume, which keeps the runs results.json lists as
+finished (same model and settings required), deletes the folder of a run cut off by a crash, and goes on from
+there. Training needs a CUDA GPU; the CPU is allowed only for --max-train smoke tests.
 
 Classification heads (--head, sentence-level tasks SA/OLD/NHP/STS only). Without --head the run is exactly as
 before. With --head:
@@ -342,15 +344,48 @@ def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_ex
     return summ, per
 
 
+def settings_of(a):
+    return {"lr": 2e-5, "batch": 32, "epochs": a.epochs, "warmup_ratio": 0.06, "weight_decay": 1e-8,
+            "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train,
+            "head": a.head, "head_lr": a.head_lr}
+
+
+def resume_runs(task_dir, task, a):
+    """--resume: the runs that an interrupted earlier call of this task finished, read from its results.json (which
+    is rewritten, atomically, after every run). It must have been made with the same model and settings. Folders
+    of runs it did not finish are deleted, so those runs start over. No (or an unreadable) results.json: no run
+    finished. Each run re-seeds, so the resumed runs give the numbers an uninterrupted call would have."""
+    path = os.path.join(task_dir, "results.json")
+    runs = []
+    if os.path.isfile(path):
+        try:
+            with open(path) as f:
+                old = json.load(f)
+        except ValueError:
+            old = None
+            print(f"== {task}: --resume: {path} is unreadable, all runs start over", flush=True)
+        if old is not None:
+            if old.get("model") != os.path.abspath(a.model) or old.get("settings") != settings_of(a):
+                sys.exit(f"--resume: {path} was made with another model or other settings: "
+                         f"{old.get('model')} {old.get('settings')}; use --overwrite to redo it")
+            runs = old["runs"]
+            if [r["run"] for r in runs] != list(range(len(runs))):
+                sys.exit(f"--resume: {path} holds runs {[r['run'] for r in runs]}, expected 0..{len(runs) - 1}")
+    for name in sorted(os.listdir(task_dir)) if os.path.isdir(task_dir) else []:
+        if (name.startswith("run") and name[3:].isdigit() and int(name[3:]) >= len(runs)) or name.endswith(".tmp"):
+            print(f"== {task}: --resume: deleting {name}, left unfinished", flush=True)
+            p = os.path.join(task_dir, name)
+            shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+    return runs
+
+
 def write_results(task_dir, task, metric, runs, a):
     """Write <task_dir>/results.json for the runs so far; "complete" is false until all a.runs runs are in."""
     vals = np.array([r["test"][metric] for r in runs])
     summary = {"task": task, "model": os.path.abspath(a.model), "metric": metric, "runs": runs,
                "complete": len(runs) == a.runs,
                "mean": float(vals.mean()), "std": float(vals.std()), "max": float(vals.max()),  # std: ddof=0
-               "settings": {"lr": 2e-5, "batch": 32, "epochs": a.epochs, "warmup_ratio": 0.06, "weight_decay": 1e-8,
-                            "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train,
-                            "head": a.head, "head_lr": a.head_lr}}
+               "settings": settings_of(a)}
     path = os.path.join(task_dir, "results.json")
     with open(path + ".tmp", "w") as f:  # write, then rename: a crash never leaves a half-written file
         json.dump(summary, f, indent=1)
@@ -377,8 +412,12 @@ def run_task(task, a):
         n_train = len(train)
     print(f"== {task}: {n_train} train rows, {len(to_predict)} test rows", flush=True)
 
-    runs = []
-    for i in range(a.runs):
+    runs = resume_runs(task_dir, task, a) if a.resume else []
+    summary = None
+    if runs:
+        print(f"== {task}: --resume: keeping runs 0-{len(runs) - 1} from {task_dir}/results.json", flush=True)
+        summary = write_results(task_dir, task, metric, runs, a)
+    for i in range(len(runs), a.runs):
         t0 = time.time()
         extra = {}  # head, its size and its diagnostics (--head only)
         out_dir = os.path.join(task_dir, f"run{i}")
@@ -475,6 +514,8 @@ def main():
     ap.add_argument("--epochs", type=int, default=5)
     ap.add_argument("--max-train", type=int, default=0, help="smoke test: use only the first N train/dev rows")
     ap.add_argument("--overwrite", action="store_true", help="delete and redo task folders that already hold results")
+    ap.add_argument("--resume", action="store_true", help="after a crash: keep the runs a task folder's results.json "
+                                                          "lists as finished and go on from the next run")
     ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
                                                   "+ linear), A-J = dual pooling variants (VARIANTS)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
@@ -485,10 +526,14 @@ def main():
         sys.exit("--head applies to the sentence-level tasks only (sa old nhp sts)")
     if a.head_lr and not a.head:
         sys.exit("--head-lr needs --head")
+    if a.resume and a.overwrite:
+        sys.exit("--resume and --overwrite exclude each other")
+    if not torch.cuda.is_available() and not a.max_train:
+        sys.exit("no CUDA GPU visible: refusing to train on the CPU (allowed only for --max-train smoke tests)")
     taken = [d for d in (task_dir_of(a, t) for t in tasks) if os.path.isdir(d) and os.listdir(d)]
-    if taken and not a.overwrite:
+    if taken and not (a.overwrite or a.resume):
         sys.exit("not overwriting existing results in:\n  " + "\n  ".join(taken)
-                 + "\npass --overwrite to delete and redo them, or choose another --out")
+                 + "\npass --overwrite to delete and redo them, --resume to finish them, or choose another --out")
     for t in tasks:
         run_task(t, a)
 
