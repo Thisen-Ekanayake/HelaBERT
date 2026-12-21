@@ -6,13 +6,16 @@
     run_queue.py --pending [QUEUE ...] exit 0 if a job is pending, 1 if none (resume.sh uses it); runs nothing
 
 Queue file: one job per line, '#' starts a comment (gen_queue.py writes them):
-    tier  model                task  head  head_lr  runs  max_train
+    tier  model                task  head  head_lr  runs  max_train  [restart_below]
     T1    helabert_small_new   sa    F     -        5     0
+    T1    helabert_base        sts   F     -        5     0          0.5
 Each job is one call of eval/run_sinhala_glue.py:
     --model repo/eval/models/<model> --task <task> --head <head> [--head-lr <head_lr>] --runs <runs>
-    [--max-train <max_train>] --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train>] --resume
+    [--max-train <max_train>] [--restart-below <restart_below>]
+    --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train>] --resume
 so results land in outputs/<tier>/<head dir>/<model>/<task>/results.json, and the job's output is appended to
-logs/<tier>/<model>_<task>_<head dir>.log.
+logs/<tier>/<model>_<task>_<head dir>.log. With restart_below (the runner's restart rule) a job is done only once
+its results.json records that rule, so a line with it applies the rule to a task that was finished without it.
 
 Crash safety (resume.sh restarts this queue from cron after a reboot or a crash):
 - One queue at a time: an flock on /dev/shm/helabert_dp_queue.lock (a reboot empties /dev/shm). A second queue
@@ -72,10 +75,14 @@ def read_jobs(paths):
             print(f"queue file {path} not found, skipped", file=sys.stderr)
             continue
         for line in open(os.path.join(DP, path)):
-            line = line.split("#")[0].split()
-            if not line:
+            fields = line.split("#")[0].split()
+            if not fields:
                 continue
-            tier, model, task, head, head_lr, runs, max_train = line
+            if len(fields) not in (7, 8):  # skipped, not fatal: a bad line must not stop the whole queue
+                print(f"{path}: not a job line (7 or 8 fields), skipped: {line.strip()}", file=sys.stderr)
+                continue
+            tier, model, task, head, head_lr, runs, max_train = fields[:7]
+            restart = fields[7] if len(fields) == 8 else "-"
             head_dir = f"head_{head}" + (f"_hlr{head_lr}" if head_lr != "-" else "") + \
                        (f"_smoke{max_train}" if max_train != "0" else "")
             out = os.path.join(DP, "outputs", tier, head_dir)
@@ -85,18 +92,25 @@ def read_jobs(paths):
                 args += ["--head-lr", head_lr]
             if max_train != "0":
                 args += ["--max-train", max_train]
+            if restart != "-":
+                args += ["--restart-below", restart]
             jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args,
+                         "restart_below": None if restart == "-" else float(restart),
                          "results": os.path.join(out, model, task, "results.json"),
                          "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
     return jobs
 
 
 def complete(job):
+    """results.json says complete, and (a job with restart_below) the restart rule has been applied to it."""
     try:
         with open(job["results"]) as f:
-            return bool(json.load(f).get("complete"))
+            r = json.load(f)
     except (OSError, ValueError):
         return False
+    if not r.get("complete"):
+        return False
+    return job.get("restart_below") is None or (r.get("restart_rule") or {}).get("below") == job["restart_below"]
 
 
 def failures():

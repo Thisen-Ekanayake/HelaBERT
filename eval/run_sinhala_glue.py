@@ -45,6 +45,13 @@ before. With --head:
   - For A-J, the best checkpoint also gets per-example diagnostics on the test set (alpha entropy, |W_q c| / |w|,
     each view's logit contribution), saved in run<i>/test_predictions.json and summarised in results.json.
 
+Restart rule (--restart-below X, off by default): a run whose best dev score (the task's target metric) is below X
+failed to train (on base STS such runs collapse to a constant prediction), so it is redone on the same dev split
+with manual_seed 777 + attempt (attempt 1, 2, ...), up to --max-restarts times. Attempt k > 0 lives in run<i>_r<k>/.
+In results.json each run lists its seed, attempt and folder, and the attempts it replaced under failed_attempts; a
+run still below X after the last restart is kept and marked failed. With --resume the rule is applied to the runs
+an earlier call finished, too, so it can be applied to results made before it existed.
+
 Usage (from the project root):
   eval/.venv/bin/python eval/run_sinhala_glue.py --task sa --model eval/models/helabert_base
   tasks: sa old nhp sts ner otd (or "all")
@@ -55,6 +62,7 @@ import gc
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import time
@@ -177,7 +185,10 @@ TASK_CFG = {
 FILL_TAG = {"ner": "O", "otd": "NOT"}
 
 
-def make_args(cls, task, model_dir, out_dir, a):
+MANUAL_SEED = 777  # repo scripts; a restart's attempt k uses MANUAL_SEED + k
+
+
+def make_args(cls, task, model_dir, out_dir, a, manual_seed=MANUAL_SEED):
     kind, labels_list, _, eval_steps, metric = TASK_CFG[task]
     args = cls()
     # paper, Sec. 6.1
@@ -191,7 +202,7 @@ def make_args(cls, task, model_dir, out_dir, a):
     args.max_seq_length = 512
     args.fp16 = True
     # repo scripts
-    args.manual_seed = 777
+    args.manual_seed = manual_seed
     args.evaluate_during_training = True
     args.evaluate_during_training_verbose = True
     args.evaluate_during_training_steps = eval_steps
@@ -350,11 +361,23 @@ def settings_of(a):
             "head": a.head, "head_lr": a.head_lr}
 
 
+def run_dir(run):
+    """The folder of a run entry (entries written before the restart rule have no "dir": always run<i>)."""
+    return run.get("dir", f"run{run['run']}")
+
+
+def needs_restart(run, metric, a):
+    """Restart rule: the run's best dev score is below --restart-below and it has restarts left."""
+    return (a.restart_below is not None and run["best_dev"][metric] < a.restart_below
+            and run.get("attempt", 0) < a.max_restarts)
+
+
 def resume_runs(task_dir, task, a):
     """--resume: the runs that an interrupted earlier call of this task finished, read from its results.json (which
     is rewritten, atomically, after every run). It must have been made with the same model and settings. Folders
-    of runs it did not finish are deleted, so those runs start over. No (or an unreadable) results.json: no run
-    finished. Each run re-seeds, so the resumed runs give the numbers an uninterrupted call would have."""
+    of runs it did not finish (and of restart attempts it did not finish) are deleted, so those start over. No (or
+    an unreadable) results.json: no run finished. Each run re-seeds, so the resumed runs give the numbers an
+    uninterrupted call would have."""
     path = os.path.join(task_dir, "results.json")
     runs = []
     if os.path.isfile(path):
@@ -371,8 +394,9 @@ def resume_runs(task_dir, task, a):
             runs = old["runs"]
             if [r["run"] for r in runs] != list(range(len(runs))):
                 sys.exit(f"--resume: {path} holds runs {[r['run'] for r in runs]}, expected 0..{len(runs) - 1}")
+    keep = {run_dir(r) for r in runs} | {run_dir(f) for r in runs for f in r.get("failed_attempts", [])}
     for name in sorted(os.listdir(task_dir)) if os.path.isdir(task_dir) else []:
-        if (name.startswith("run") and name[3:].isdigit() and int(name[3:]) >= len(runs)) or name.endswith(".tmp"):
+        if (re.fullmatch(r"run\d+(_r\d+)?", name) and name not in keep) or name.endswith(".tmp"):
             print(f"== {task}: --resume: deleting {name}, left unfinished", flush=True)
             p = os.path.join(task_dir, name)
             shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
@@ -380,12 +404,18 @@ def resume_runs(task_dir, task, a):
 
 
 def write_results(task_dir, task, metric, runs, a):
-    """Write <task_dir>/results.json for the runs so far; "complete" is false until all a.runs runs are in."""
+    """Write <task_dir>/results.json for the runs so far; "complete" is false until all a.runs runs are in (and,
+    with the restart rule, no run is left that still has to be redone)."""
     vals = np.array([r["test"][metric] for r in runs])
     summary = {"task": task, "model": os.path.abspath(a.model), "metric": metric, "runs": runs,
-               "complete": len(runs) == a.runs,
+               "complete": len(runs) == a.runs and not any(needs_restart(r, metric, a) for r in runs),
                "mean": float(vals.mean()), "std": float(vals.std()), "max": float(vals.max()),  # std: ddof=0
                "settings": settings_of(a)}
+    if a.restart_below is not None:
+        summary["restart_rule"] = {"below": a.restart_below, "max_restarts": a.max_restarts,
+                                   "manual_seed": f"{MANUAL_SEED} + attempt",
+                                   "failed_attempts": sum(len(r.get("failed_attempts", [])) for r in runs),
+                                   "failed_runs": sum(bool(r.get("failed")) for r in runs)}
     path = os.path.join(task_dir, "results.json")
     with open(path + ".tmp", "w") as f:  # write, then rename: a crash never leaves a half-written file
         json.dump(summary, f, indent=1)
@@ -394,7 +424,7 @@ def write_results(task_dir, task, metric, runs, a):
 
 
 def run_task(task, a):
-    kind, labels_list, num_labels, _, metric = TASK_CFG[task]
+    kind, _, _, _, metric = TASK_CFG[task]
     task_dir = task_dir_of(a, task)
     if a.overwrite and os.path.isdir(task_dir):
         print(f"== {task}: --overwrite, deleting {task_dir}", flush=True)
@@ -407,9 +437,11 @@ def run_task(task, a):
         test_gold = [tags[:len(words)] for _, words, tags in test_sents]  # zip-truncated, as convert_df
         to_predict = [words for _, words, _ in test_sents]
         n_train = len(train_sents)
+        data = (train_sents, test_sents, test_gold, to_predict, n_train)
     else:
         train, to_predict, test_gold = {"sa": data_sa, "old": data_old, "nhp": data_nhp, "sts": data_sts}[task]()
         n_train = len(train)
+        data = (train, to_predict, test_gold)
     print(f"== {task}: {n_train} train rows, {len(to_predict)} test rows", flush=True)
 
     runs = resume_runs(task_dir, task, a) if a.resume else []
@@ -417,91 +449,117 @@ def run_task(task, a):
     if runs:
         print(f"== {task}: --resume: keeping runs 0-{len(runs) - 1} from {task_dir}/results.json", flush=True)
         summary = write_results(task_dir, task, metric, runs, a)
-    for i in range(len(runs), a.runs):
-        t0 = time.time()
-        extra = {}  # head, its size and its diagnostics (--head only)
-        out_dir = os.path.join(task_dir, f"run{i}")
-        seed = 777 * i  # as the scripts: random_state=model_args.manual_seed * i
-
-        if kind == "token":
-            tr_idx, dev_idx = train_test_split(list(range(n_train)), test_size=0.2, random_state=seed)
-            tr = to_word_df([train_sents[j] for j in tr_idx][: a.max_train or None])
-            dev = to_word_df([train_sents[j] for j in dev_idx][: a.max_train or None])
-            args = make_args(TokenClassificationArgs, task, a.model, out_dir, a)
-            model = TokenClassificationModel("auto", a.model, args=args, use_cuda=cuda, trust_remote_code=True)
-            check_framing(model.tokenizer, a.model, log=i == 0)
-            model.train_model(tr, eval_df=dev, macro_f1=flat_macro_f1)
-            del model  # off the GPU before the best checkpoint is loaded
-            free_gpu()
-            best = TokenClassificationModel("auto", args.best_model_dir, args=args, use_cuda=cuda,
-                                            trust_remote_code=True)
-            check_framing(best.tokenizer, args.best_model_dir)
-            preds, _ = best.predict(to_predict, split_on_space=False)
-            pred_tags = []
-            for words, gold, p in zip(to_predict, test_gold, preds):
-                tags = [list(d.values())[0] for d in p]
-                tags += [FILL_TAG[task]] * (len(words) - len(tags))  # paper: fill cut-off predictions
-                pred_tags.append(tags[:len(gold)])
-            y_true = [t for s in test_gold for t in s]
-            y_pred = [t for s in pred_tags for t in s]
-            scores = {"macro_f1": f1_score(y_true, y_pred, average="macro"),
-                      "weighted_f1": f1_score(y_true, y_pred, average="weighted"),
-                      "filled_sentences": int(sum(len(p) < len(w) for p, w in zip(preds, to_predict)))}
-            dump = {"pred": pred_tags}
-        else:
-            temp_train, temp_eval = train_test_split(train, test_size=0.2, random_state=seed)
-            if a.max_train:
-                temp_train, temp_eval = temp_train[: a.max_train], temp_eval[: a.max_train]
-            args = make_args(TextClassificationArgs, task, a.model, out_dir, a)
-            metrics = (dict(pearson_corr=pearson_corr, spearman_corr=spearman_corr, rmse=rmse) if kind == "reg"
-                       else dict(macro_f1=macro_f1, weighted_f1=weighted_f1))
-            model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda,
-                                            trust_remote_code=True)
-            check_framing(model.tokenizer, a.model, log=i == 0)
-            if a.head:
-                extra["n_head_params"] = set_head(model, a, num_labels)
-                if i == 0:
-                    print(f"   head {a.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
-                          f", head lr {a.head_lr or args.learning_rate}", flush=True)
-            model.train_model(temp_train, eval_df=temp_eval, **metrics)
-            del model  # off the GPU before the best checkpoint is loaded
-            free_gpu()
-            best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args,
-                                           use_cuda=cuda, trust_remote_code=True)
-            check_framing(best.tokenizer, args.best_model_dir)
-            if a.head and a.head != "P":  # the harness reloads its own head class; put the trained one back
-                best.model = DualPoolingClassifier.from_pretrained(args.best_model_dir)
-            preds, _ = best.predict(to_predict)
-            preds = [p.item() if hasattr(p, "item") else p for p in preds]
-            if kind == "reg":
-                scores = {"spearman_corr": spearman_corr(test_gold, preds), "pearson_corr": pearson_corr(test_gold, preds),
-                          "rmse": float(rmse(test_gold, preds))}
-            else:
-                scores = {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
-            dump = {"pred": preds}
-            if a.head and a.head != "P":
-                extra["diagnostics"], dump["diag"] = diagnose(best, to_predict, preds, kind, labels_list)
-
-        progress = pd.read_csv(os.path.join(out_dir, "training_progress_scores.csv"))
-        best_row = progress.loc[progress[metric].idxmax()]
-        run = {"run": i, "split_seed": seed, "test": {k: float(v) for k, v in scores.items()},
-               "best_dev": {"step": int(best_row["global_step"]), metric: float(best_row[metric])},
-               "minutes": round((time.time() - t0) / 60, 1), **extra}
-        runs.append(run)
-        print(f"   run {i}: test {metric} {scores[metric]:.4f} | best dev {metric} {run['best_dev'][metric]:.4f} "
-              f"at step {run['best_dev']['step']} | {run['minutes']} min", flush=True)
-        if "diagnostics" in extra:
-            print("   diagnostics: " + ", ".join(f"{k} {v:.4g}" for k, v in extra["diagnostics"].items()), flush=True)
-        with open(os.path.join(out_dir, "test_predictions.json"), "w") as f:
-            json.dump(dump, f)
-        summary = write_results(task_dir, task, metric, runs, a)  # after every run, so a crash keeps finished runs
-        shutil.rmtree(args.best_model_dir, ignore_errors=True)  # 440 MB each; scores and predictions are kept
-        shutil.rmtree(args.cache_dir, ignore_errors=True)
-        del best
-        free_gpu()
+    for i in range(a.runs):
+        # a new run, or (restart rule) a finished run below the bar: one more attempt on the same split
+        while i == len(runs) or needs_restart(runs[i], metric, a):
+            prev = runs[i] if i < len(runs) else None
+            attempt = prev.get("attempt", 0) + 1 if prev else 0
+            manual_seed = MANUAL_SEED + attempt
+            if prev:
+                print(f"   run {i}: best dev {metric} {prev['best_dev'][metric]:.4f} < {a.restart_below}: restart "
+                      f"{attempt} of {a.max_restarts}, manual_seed {manual_seed}", flush=True)
+            summary = run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cuda)
 
     print(f"== {task}: {metric} mean {summary['mean']:.4f} std {summary['std']:.4f} max {summary['max']:.4f}",
           flush=True)
+    return summary
+
+
+def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cuda):
+    """Train and test run i (attempt `attempt`, 0 = the run itself) and record it in runs and results.json."""
+    kind, labels_list, num_labels, _, metric = TASK_CFG[task]
+    t0 = time.time()
+    extra = {}  # head, its size and its diagnostics (--head only)
+    out_dir = os.path.join(task_dir, f"run{i}" if attempt == 0 else f"run{i}_r{attempt}")
+    seed = 777 * i  # as the scripts: random_state=model_args.manual_seed * i
+    first = i == 0 and attempt == 0
+
+    if kind == "token":
+        train_sents, test_sents, test_gold, to_predict, n_train = data
+        tr_idx, dev_idx = train_test_split(list(range(n_train)), test_size=0.2, random_state=seed)
+        tr = to_word_df([train_sents[j] for j in tr_idx][: a.max_train or None])
+        dev = to_word_df([train_sents[j] for j in dev_idx][: a.max_train or None])
+        args = make_args(TokenClassificationArgs, task, a.model, out_dir, a, manual_seed)
+        model = TokenClassificationModel("auto", a.model, args=args, use_cuda=cuda, trust_remote_code=True)
+        check_framing(model.tokenizer, a.model, log=first)
+        model.train_model(tr, eval_df=dev, macro_f1=flat_macro_f1)
+        del model  # off the GPU before the best checkpoint is loaded
+        free_gpu()
+        best = TokenClassificationModel("auto", args.best_model_dir, args=args, use_cuda=cuda,
+                                        trust_remote_code=True)
+        check_framing(best.tokenizer, args.best_model_dir)
+        preds, _ = best.predict(to_predict, split_on_space=False)
+        pred_tags = []
+        for words, gold, p in zip(to_predict, test_gold, preds):
+            tags = [list(d.values())[0] for d in p]
+            tags += [FILL_TAG[task]] * (len(words) - len(tags))  # paper: fill cut-off predictions
+            pred_tags.append(tags[:len(gold)])
+        y_true = [t for s in test_gold for t in s]
+        y_pred = [t for s in pred_tags for t in s]
+        scores = {"macro_f1": f1_score(y_true, y_pred, average="macro"),
+                  "weighted_f1": f1_score(y_true, y_pred, average="weighted"),
+                  "filled_sentences": int(sum(len(p) < len(w) for p, w in zip(preds, to_predict)))}
+        dump = {"pred": pred_tags}
+    else:
+        train, to_predict, test_gold = data
+        temp_train, temp_eval = train_test_split(train, test_size=0.2, random_state=seed)
+        if a.max_train:
+            temp_train, temp_eval = temp_train[: a.max_train], temp_eval[: a.max_train]
+        args = make_args(TextClassificationArgs, task, a.model, out_dir, a, manual_seed)
+        metrics = (dict(pearson_corr=pearson_corr, spearman_corr=spearman_corr, rmse=rmse) if kind == "reg"
+                   else dict(macro_f1=macro_f1, weighted_f1=weighted_f1))
+        model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda,
+                                        trust_remote_code=True)
+        check_framing(model.tokenizer, a.model, log=first)
+        if a.head:
+            extra["n_head_params"] = set_head(model, a, num_labels)
+            if first:
+                print(f"   head {a.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
+                      f", head lr {a.head_lr or args.learning_rate}", flush=True)
+        model.train_model(temp_train, eval_df=temp_eval, **metrics)
+        del model  # off the GPU before the best checkpoint is loaded
+        free_gpu()
+        best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args,
+                                       use_cuda=cuda, trust_remote_code=True)
+        check_framing(best.tokenizer, args.best_model_dir)
+        if a.head and a.head != "P":  # the harness reloads its own head class; put the trained one back
+            best.model = DualPoolingClassifier.from_pretrained(args.best_model_dir)
+        preds, _ = best.predict(to_predict)
+        preds = [p.item() if hasattr(p, "item") else p for p in preds]
+        if kind == "reg":
+            scores = {"spearman_corr": spearman_corr(test_gold, preds), "pearson_corr": pearson_corr(test_gold, preds),
+                      "rmse": float(rmse(test_gold, preds))}
+        else:
+            scores = {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
+        dump = {"pred": preds}
+        if a.head and a.head != "P":
+            extra["diagnostics"], dump["diag"] = diagnose(best, to_predict, preds, kind, labels_list)
+
+    progress = pd.read_csv(os.path.join(out_dir, "training_progress_scores.csv"))
+    best_row = progress.loc[progress[metric].idxmax()]
+    run = {"run": i, "split_seed": seed, "seed": manual_seed, "attempt": attempt, "dir": os.path.basename(out_dir),
+           "test": {k: float(v) for k, v in scores.items()},
+           "best_dev": {"step": int(best_row["global_step"]), metric: float(best_row[metric])},
+           "minutes": round((time.time() - t0) / 60, 1), **extra}
+    if a.restart_below is not None and run["best_dev"][metric] < a.restart_below:
+        run["failed"] = True
+    if prev is None:
+        runs.append(run)
+    else:  # the attempts this one replaces, oldest first
+        prev["failed"] = True  # below the bar (entries made before the rule existed have no flag)
+        run["failed_attempts"] = prev.pop("failed_attempts", []) + [prev]
+        runs[i] = run
+    print(f"   run {i}{f' (attempt {attempt})' if attempt else ''}: test {metric} {scores[metric]:.4f} | best dev "
+          f"{metric} {run['best_dev'][metric]:.4f} at step {run['best_dev']['step']} | {run['minutes']} min", flush=True)
+    if "diagnostics" in extra:
+        print("   diagnostics: " + ", ".join(f"{k} {v:.4g}" for k, v in extra["diagnostics"].items()), flush=True)
+    with open(os.path.join(out_dir, "test_predictions.json"), "w") as f:
+        json.dump(dump, f)
+    summary = write_results(task_dir, task, metric, runs, a)  # after every run, so a crash keeps finished runs
+    shutil.rmtree(args.best_model_dir, ignore_errors=True)  # 440 MB each; scores and predictions are kept
+    shutil.rmtree(args.cache_dir, ignore_errors=True)
+    del best
+    free_gpu()
     return summary
 
 
@@ -520,7 +578,13 @@ def main():
                                                   "+ linear), A-J = dual pooling variants (VARIANTS)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
+    ap.add_argument("--restart-below", type=float, help="restart rule: redo a run whose best dev score (the task's "
+                                                        "target metric) is below this, on the same dev split with "
+                                                        "manual_seed 777 + attempt; with --resume also finished runs")
+    ap.add_argument("--max-restarts", type=int, default=3, help="restart rule: at most this many restarts per run")
     a = ap.parse_args()
+    if a.max_restarts < 0:
+        sys.exit("--max-restarts must be 0 or more")
     tasks = TASKS if a.task == "all" else a.task.split(",")
     if a.head and any(TASK_CFG[t][0] == "token" for t in tasks):
         sys.exit("--head applies to the sentence-level tasks only (sa old nhp sts)")
