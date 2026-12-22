@@ -6,9 +6,9 @@
 
 One row per encoder and task: mean +/- std over the runs of every head in --show and of --ref, the paired difference ref - base with
 its 95% t-interval, and Holm-adjusted p-values (paired t over the runs; paired bootstrap over the test rows, bootstrap.py) over the
-rows of the table. Then the mean of ref - base over all rows, and without STS, with a paired t over the run indices and a bootstrap over
-the test rows that all encoders share (ablation_plan.md 8.5), and the difference to every other head, one line each. --tex also writes
-the first table as LaTeX."""
+rows of the table. Then, for --base and for every other head: the difference per row, and its mean over all rows, and without STS, with a
+paired t over the run indices and a bootstrap over the test rows that all encoders share (ablation_plan.md 8.5). For the ablations:
+--show head_V3cls head_V3mean ... --models helabert_small_new. --tex also writes the first table as LaTeX."""
 import argparse
 import math
 
@@ -22,7 +22,9 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V3": "v3",
          "head_V3cls": "standard + closed-form start", "head_V3cold": "v3, random start", "head_V3mean": "v3, mean views only",
-         "head_V3rand": "v3, random queries", "head_V3norel": "v3, no relations", "head_V3deep": "v3, three depths"}
+         "head_V3rand": "v3, random queries", "head_V3norel": "v3, no relations", "head_V3deep": "v3, three depths",
+         "head_V3seen": "v3, queries see the label", "head_V3train": "v3, trained head",
+         "head_A_hlr1e-3": "standard, 50x head rate", "head_P_hlr1e-3": "HF default, 50x head rate"}
 
 
 def star(p):
@@ -72,15 +74,19 @@ def main():
         tex.append(" & ".join([first, TASKS[t]] + [("--" if v is None else (rf"\textbf{{{v[0]:.2f}}}" if v[0] == top else f"{v[0]:.2f}"))
                                                   for v in s.values()]
                               + [rf"${r['mean']:+.2f}${star(max(r['p_t_holm'], r['p_b_holm']))}"]) + r" \\")
-    for label, some in (("all rows", cells), ("without STS", [c for c in cells if c[1] != "sts"])):
-        rs = [by[c + (a.base,)] for c in some]
-        if rs:
-            runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rs)))
-            m, lo, hi, p_t = bootstrap.t_test([float(np.mean([r["d_runs"][i] for r in rs])) for i in runs])
-            db, obs = np.mean([r["d_boot"] for r in rs], axis=0), float(np.mean([r["mean"] for r in rs]))
-            print(f"\nPooled, {label} ({len(rs)}): {obs:+.2f}; over {len(runs)} run indices {m:+.2f} [{lo:+.2f}, {hi:+.2f}], p (t) "
-                  f"{bootstrap.fmt_p(p_t)}; test rows [{np.percentile(db, 2.5):+.2f}, {np.percentile(db, 97.5):+.2f}], p (boot) "
-                  f"{bootstrap.fmt_p(bootstrap.boot_p(db, obs))}")
+
+    def pooled(other):
+        for label, some in (("all rows", cells), ("without STS", [c for c in cells if c[1] != "sts"])):
+            rs = [by[c + (other,)] for c in some if c + (other,) in by]
+            runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rs))) if rs else []
+            if len(runs) > 1:
+                m, lo, hi, p_t = bootstrap.t_test([float(np.mean([r["d_runs"][i] for r in rs])) for i in runs])
+                db, obs = np.mean([r["d_boot"] for r in rs], axis=0), float(np.mean([r["mean"] for r in rs]))
+                print(f"Pooled, {label} ({len(rs)}): {obs:+.2f}; over {len(runs)} run indices {m:+.2f} [{lo:+.2f}, {hi:+.2f}], p (t) "
+                      f"{bootstrap.fmt_p(p_t)}; test rows [{np.percentile(db, 2.5):+.2f}, {np.percentile(db, 97.5):+.2f}], p (boot) "
+                      f"{bootstrap.fmt_p(bootstrap.boot_p(db, obs))}")
+    print()
+    pooled(a.base)
     d = [by[c + (a.base,)]["mean"] for c in cells]
     print(f"\nMean difference over the {len(cells)} rows: {np.mean(d):+.2f}; positive in {sum(x > 0 for x in d)}; Holm p < 0.05 in both tests: "
           f"{sum(max(by[c + (a.base,)]['p_t_holm'], by[c + (a.base,)]['p_b_holm']) < .05 and x > 0 for c, x in zip(cells, d))} better, "
@@ -90,6 +96,7 @@ def main():
             print(f"\n{name(a.ref)} − {name(h)}: " + "; ".join(
                 f"{MODELS.get(m, m)} {TASKS[t]} {by[m, t, h]['mean']:+.2f} (t {bootstrap.fmt_p(by[m, t, h]['p_t_holm'])}, "
                 f"boot {bootstrap.fmt_p(by[m, t, h]['p_b_holm'])})" for m, t in cells if (m, t, h) in by))
+            pooled(h)
     if a.tex:
         with open(a.tex, "w") as f:
             f.write("\\begin{tabular}{ll" + "r" * (len(heads) + 1) + "}\n\\toprule\nEncoder & Task & "
