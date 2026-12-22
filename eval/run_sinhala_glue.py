@@ -199,6 +199,7 @@ FILL_TAG = {"ner": "O", "otd": "NOT"}
 
 
 MANUAL_SEED = 777  # repo scripts; a restart's attempt k uses MANUAL_SEED + k
+SOLVE_TRIES, SOLVE_WAIT = 60, 30  # tries to solve a head when the GPU has no memory left, and seconds between them
 
 
 def make_args(cls, task, model_dir, out_dir, a, manual_seed=MANUAL_SEED):
@@ -309,16 +310,26 @@ def set_head(model, a, num_labels, train, labels_list):
     and labels)."""
     seed, extra = model.args.manual_seed, {}
     if a.head in EM_VARIANTS:
-        seed_all(seed)
         pair = "text_a" in train.columns
-        model.model = EMDualPoolingClassifier.from_pretrained(a.model, num_labels=num_labels, pair=pair,
-                                                              tokenizer=model.tokenizer, **EM_VARIANTS[a.head])
-        model.model.to(model.device)
         texts = [train[c].astype(str).tolist() for c in (("text_a", "text_b") if pair else ("text",))]
         ids = model.tokenizer(*texts, truncation=True, max_length=model.args.max_seq_length)["input_ids"]
         y = [labels_list.index(v) if labels_list else v for v in train["labels"]]
-        t0 = time.time()
-        extra["start"] = model.model.fit_start(ids, y, model.tokenizer.pad_token_id)
+        for tries_left in range(SOLVE_TRIES - 1, -1, -1):
+            seed_all(seed)  # every try starts from the same state, so waiting for memory changes nothing in the result
+            model.model = EMDualPoolingClassifier.from_pretrained(a.model, num_labels=num_labels, pair=pair,
+                                                                  tokenizer=model.tokenizer, **EM_VARIANTS[a.head])
+            t0 = time.time()
+            try:
+                model.model.to(model.device)
+                extra["start"] = model.model.fit_start(ids, y, model.tokenizer.pad_token_id)
+                break
+            except RuntimeError as e:  # solving needs up to 4 GB for a moment, and other jobs share the GPU
+                if not tries_left or not (isinstance(e, torch.cuda.OutOfMemoryError) or "cusolver" in str(e)):
+                    raise
+            model.model = None
+            free_gpu()
+            print(f"   no GPU memory to solve the head, waiting {SOLVE_WAIT} s", flush=True)
+            time.sleep(SOLVE_WAIT)
         extra["start"]["seconds"] = round(time.time() - t0, 1)
     elif a.head != "P":
         seed_all(seed)  # the head's initial values depend on manual_seed alone
