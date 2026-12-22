@@ -43,9 +43,9 @@ from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warm
 from transformers.utils import logging as hf_logging  # noqa: E402
 
 import run_sinhala_glue as R  # noqa: E402
-from dual_pooling_em import calibrated_loss, interpolate  # noqa: E402
 from dual_pooling_head import special_token_ids  # noqa: E402
 from lab_heads import HEADS, build_head  # noqa: E402
+from mixing import calibrated_loss, interpolate  # noqa: E402
 
 hf_logging.set_verbosity_error()
 PAPER = {  # the paper's four tasks (single texts): text column, label column, dev evaluation interval
@@ -317,7 +317,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     if a.test:
         net.load_state_dict(best_state)
         rec.update(test())
-    if mix:                                                                 # as --mix of eval/run_sinhala_glue.py
+    if mix:                                                                 # the mixture of the lowest calibrated dev loss
         tried, mixed = [], []
         for w in R.MIX_WEIGHTS:
             net.load_state_dict(interpolate(start_state, best_state, w))

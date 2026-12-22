@@ -2,11 +2,11 @@
 noise): equal ends, a useless start, a useless fine-tuned model, an overconfident one, regression."""
 import os, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path[:0] = [os.path.join(ROOT, "dual_pooling_architecture")]
+sys.path[:0] = [os.path.join(ROOT, "dual_pooling_architecture"), os.path.join(ROOT, "dual_pooling_architecture", "server")]
 import numpy as np, torch
 from scipy.optimize import minimize
 from scipy.special import log_softmax
-from dual_pooling_em import calibrated_loss, interpolate
+from mixing import calibrated_loss, interpolate
 rng = np.random.default_rng(0)
 
 

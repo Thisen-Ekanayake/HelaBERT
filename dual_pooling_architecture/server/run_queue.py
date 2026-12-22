@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""Runs the dual pooling experiment jobs on the lab server, one at a time, and survives crashes and reboots.
+"""Runs the dual pooling experiment jobs on the lab server and survives crashes and reboots.
 
     run_queue.py                       run the jobs of the queue files listed in ACTIVE_QUEUES (re-read every job)
     run_queue.py QUEUE [QUEUE ...]     run the jobs of these queue files, in order
+    run_queue.py --lane 2 [QUEUE ...]  a second queue beside the first (any name); a job runs in one lane only
     run_queue.py --pending [QUEUE ...] exit 0 if a job is pending, 1 if none (resume.sh uses it); runs nothing
 
 Queue file: one job per line, '#' starts a comment (gen_queue.py writes them):
-    tier  model                task  head  head_lr  runs  max_train  [restart_below  [mix]]
+    tier  model                task  head  head_lr  runs  max_train  [restart_below]
     T1    helabert_small_new   sa    F     -        5     0
     T1    helabert_base        sts   F     -        5     0          0.4
     T3    xlm_roberta_base     nhp   A     -        5     0          const+0.01
-    T4    helabert_base        nhp   V3    -        5     0          const+0.01      mix
+    LC    helabert_base        nhp   V3    -        5     n1000
+max_train is 0, a number (smoke test: the first rows of train and dev) or n<N> (learning curve: --train-rows N).
 Each job is one call of eval/run_sinhala_glue.py:
     --model repo/eval/models/<model> --task <task> --head <head> [--head-lr <head_lr>] --runs <runs>
-    [--max-train <max_train>] [--restart-below <restart_below>] [--mix]
-    --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train>] --resume
+    [--max-train <max_train> | --train-rows <N>] [--restart-below <restart_below>]
+    --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train> | _n<N>] --resume
 so results land in outputs/<tier>/<head dir>/<model>/<task>/results.json, and the job's output is appended to
 logs/<tier>/<model>_<task>_<head dir>.log. With restart_below (the runner's restart rule) a job is done only once
 its results.json records that rule (the same bar: a number, or const+M for the classification tasks), so a line
 with it applies the rule to a task that was finished without it, or with another bar.
 
 Crash safety (resume.sh restarts this queue from cron after a reboot or a crash):
-- One queue at a time: an flock on /dev/shm/helabert_dp_queue.lock (a reboot empties /dev/shm). A second queue
-  exits at once, and so does one started while a runner from a killed queue is still going.
+- One queue per lane: an flock on /dev/shm/helabert_dp_queue.lock<lane> (a reboot empties /dev/shm). A second queue of
+  a lane exits at once, and so does one started while a runner from a killed queue is still going. Every job holds an
+  flock of its own, which its runner inherits, so two lanes never run the same job. Cron restarts the first lane only:
+  list the other lanes' queue files in ACTIVE_QUEUES as well, at the end.
 - A job whose results.json says "complete" is skipped. Every other job runs with --resume: the runs it finished
   before a crash are kept and it goes on from the next run. Each run re-seeds, so the numbers are the same as
   without the crash.
@@ -30,8 +34,8 @@ Crash safety (resume.sh restarts this queue from cron after a reboot or a crash)
   MAX_TRIES times in all (counts in logs/failures.json, kept across restarts). A job stopped together with the
   queue (shutdown, reboot, kill of the queue) is not counted, and a power loss leaves no record at all.
 - SIGTERM/SIGINT/SIGHUP to the queue stop its job first (so no runner is left without a queue), then the queue.
-- Before each job the queue waits until the GPU is visible (after a boot the driver can come up late) and while
-  other users' processes hold more than 2 GB of GPU memory.
+- Before each job the queue waits until the GPU is visible (after a boot the driver can come up late), while other
+  users' processes hold more than 2 GB of GPU memory, and until the memory the job needs is free.
 - STOP: touch $DP/STOP to stop after the current job; resume.sh does not restart the queue while STOP exists.
 Events (start, done, fail, waits, stops) go to logs/queue_events.log.
 """
@@ -52,6 +56,7 @@ FAILURES = os.path.join(DP, "logs/failures.json")
 ACTIVE = os.path.join(DP, "ACTIVE_QUEUES")
 LOCK = "/dev/shm/helabert_dp_queue.lock"
 MAX_TRIES = 3
+NEED_MIB = {"helabert_small_new": 4000, "sinbert_small": 5000}              # GPU memory of a job; every other model: 8000
 child = None
 
 
@@ -81,26 +86,27 @@ def read_jobs(paths):
             fields = line.split("#")[0].split()
             if not fields:
                 continue
-            if len(fields) not in (7, 8, 9) or fields[8:] not in ([], ["-"], ["mix"]):
+            if len(fields) not in (7, 8):
                 # skipped, not fatal: a bad line must not stop the whole queue
-                print(f"{path}: not a job line (7 to 9 fields), skipped: {line.strip()}", file=sys.stderr)
+                print(f"{path}: not a job line (7 or 8 fields), skipped: {line.strip()}", file=sys.stderr)
                 continue
             tier, model, task, head, head_lr, runs, max_train = fields[:7]
             restart = fields[7] if len(fields) > 7 else "-"
+            curve = max_train[1:] if max_train.startswith("n") else ""      # n<N>: a point of the learning curve
             head_dir = f"head_{head}" + (f"_hlr{head_lr}" if head_lr != "-" else "") + \
-                       (f"_smoke{max_train}" if max_train != "0" else "")
+                       (f"_n{curve}" if curve else f"_smoke{max_train}" if max_train != "0" else "")
             out = os.path.join(DP, "outputs", tier, head_dir)
             args = ["--model", os.path.join(REPO, "eval/models", model), "--task", task, "--head", head,
                     "--runs", runs, "--out", out, "--resume"]
             if head_lr != "-":
                 args += ["--head-lr", head_lr]
-            if max_train != "0":
+            if curve:
+                args += ["--train-rows", curve]
+            elif max_train != "0":
                 args += ["--max-train", max_train]
             if restart != "-":
                 args += ["--restart-below", restart]
-            if fields[8:] == ["mix"]:
-                args += ["--mix"]
-            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args,
+            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": NEED_MIB.get(model, 8000),
                          "restart_below": None if restart == "-" else restart,  # a number, or const+M
                          "results": os.path.join(out, model, task, "results.json"),
                          "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
@@ -176,11 +182,38 @@ def other_gpu_mib():
     return total
 
 
+def free_gpu_mib():
+    try:
+        return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                                  capture_output=True, text=True, timeout=60).stdout.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return 0
+
+
 def runner_alive():
-    """A run_sinhala_glue.py of ours that is not our child, e.g. left over from a queue killed with SIGKILL."""
+    """The run_sinhala_glue.py processes of ours without a queue, e.g. left over from one killed with SIGKILL."""
+    def parent(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                ppid = f.read().rsplit(")", 1)[1].split()[1]
+            with open(f"/proc/{ppid}/cmdline") as f:
+                return f.read()
+        except OSError:                                                     # it has just ended
+            return "run_queue.py"
     out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", r"^[^ ]*python[^ ]* eval/run_sinhala_glue\.py"],
                          capture_output=True, text=True).stdout.split()
-    return [p for p in out if child is None or int(p) != child.pid]
+    return [p for p in out if "run_queue.py" not in parent(p)]
+
+
+def claim(job):
+    """The job's own lock (kept until its runner has ended), or None if another lane runs it."""
+    f = open(os.path.join("/dev/shm", "helabert_dp_job_" + job["id"].replace("/", "_") + ".lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        f.close()
+        return None
 
 
 def stop(signum, _frame):
@@ -211,7 +244,10 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ["--pending"]:
         sys.exit(0 if pending(queue_files(args[1:])) else 1)
-    lock = open(LOCK, "w")
+    lane = ""
+    if args[:1] == ["--lane"]:
+        lane, args = args[1], args[2:]
+    lock = open(LOCK + lane, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -222,9 +258,9 @@ def main():
         sys.exit(0)
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, stop)
-    with open(os.path.join(DP, "queue.pid"), "w") as f:
+    with open(os.path.join(DP, "queue.pid" + lane), "w") as f:
         f.write(f"{os.getpid()} {now()} {' '.join(args) or 'ACTIVE_QUEUES'}\n")
-    event(f"queue start (pid {os.getpid()}): {' '.join(queue_files(args))}")
+    event(f"queue start{' lane ' + lane if lane else ''} (pid {os.getpid()}): {' '.join(queue_files(args))}")
     while True:
         if os.path.exists(os.path.join(DP, "STOP")):
             event("STOP file found, queue stops")
@@ -233,9 +269,16 @@ def main():
         if not todo:
             event("queue empty, done")
             break
-        job = todo[0]
+        job, held = next(((j, f) for j in todo for f in [claim(j)] if f), (None, None))
+        if job is None:
+            event(f"queue{' lane ' + lane if lane else ''}: the other lanes run all that is left, done")
+            break
+        if complete(job):                                                   # another lane finished it a moment ago
+            held.close()
+            continue
         wait_for(gpu_visible, "no GPU visible (driver not up yet?)")
         wait_for(lambda: other_gpu_mib() <= 2048, "other users' processes hold more than 2 GB of GPU memory", 60)
+        wait_for(lambda: free_gpu_mib() >= job["need"], f"less than {job['need']} MiB of GPU memory free for {job['id']}", 20)
         os.makedirs(os.path.dirname(job["log"]), exist_ok=True)
         event(f"start {job['id']}")
         t0 = time.time()
@@ -243,9 +286,10 @@ def main():
             log.write(f"\n[{now()}] {PY} eval/run_sinhala_glue.py {' '.join(job['args'])}\n")
             log.flush()
             child = subprocess.Popen([PY, "eval/run_sinhala_glue.py", *job["args"]], cwd=REPO, stdout=log,
-                                     stderr=subprocess.STDOUT)
+                                     stderr=subprocess.STDOUT, pass_fds=(held.fileno(),))
             rc = child.wait()
             child = None
+        held.close()
         minutes = (time.time() - t0) / 60
         if rc == 0 and complete(job):
             event(f"done  {job['id']} ({minutes:.1f} min)")

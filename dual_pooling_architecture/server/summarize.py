@@ -10,7 +10,6 @@ folders is an error). For each model and task it prints:
     minutes per run, and diagnostics means (alpha entropy, |W_q c| / |w|, prediction agreement);
   - paired differences ref - other over the split runs both heads have (matched by run index, i.e. dev split):
     mean, 95% t-interval, and how many runs ref wins.
-Runs made with --mix also hold the mixture of the start and the best checkpoint; it is listed as <head dir>+mix.
 Scores are in percent (x 100).
 """
 import argparse
@@ -21,14 +20,6 @@ import os
 from collections import defaultdict
 
 T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
-
-
-def mixed(r):
-    """The results of the runs' mixtures (--mix of the runner) in the form of a head of its own, or None."""
-    if not r["runs"] or not all("mix" in x for x in r["runs"]):
-        return None
-    return dict(r, pred_key="pred_mix", runs=[{**{k: v for k, v in x.items() if k != "diagnostics"}, "test": x["mix"]["test"]}
-                                              for x in r["runs"]])
 
 
 def load(folders):
@@ -42,9 +33,7 @@ def load(folders):
                 raise SystemExit(f"{head_dir}/{model}/{task} is in both {seen[key]} and {folder}")
             seen[key] = folder
             with open(path) as f:
-                r = res[(model, task)][head_dir] = json.load(f)
-            if mixed(r):
-                res[(model, task)][head_dir + "+mix"] = mixed(r)
+                res[(model, task)][head_dir] = json.load(f)
     return res
 
 
