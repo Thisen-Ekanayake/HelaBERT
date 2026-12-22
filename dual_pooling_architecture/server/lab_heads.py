@@ -10,7 +10,7 @@ Baselines, as in dual_pooling_head.py / the harness:
 import torch
 from torch import nn
 
-from dual_pooling_em import DEPTH_SETS, EMDualPoolingHead, mean_pool, ridge_loo, soft_match
+from dual_pooling_em import EM_VARIANTS, EMDualPoolingHead, mean_pool, ridge_loo, soft_match
 from dual_pooling_em import standardise as _standardise
 from dual_pooling_head import VARIANTS, DualPoolingHead
 
@@ -313,8 +313,12 @@ class Align(nn.Module):
         return dict(self.info)
 
 
+DEPTH_SETS = ({"tok": ("last",)}, {"tok": ("emb", 0.5, "last")})
+
+
 class EM(EMDualPoolingHead):
-    """dual_pooling_em.py's head, with the lab's interface."""
+    """dual_pooling_em.py's head, with the lab's interface. depths="loo" (L_auto; tested, not adopted): the start is fitted
+    with every set in DEPTH_SETS and the one with the lowest leave-one-out loss on the train rows is kept."""
     warm = True
 
     def __init__(self, H, C, pair, cfg, depths=None, **kw):
@@ -324,7 +328,7 @@ class EM(EMDualPoolingHead):
 
     def warm_start(self, net, ids, y, batcher, task, budget):
         from lab import groups
-        if self.sets:                                                       # as EMDualPoolingClassifier.fit_start
+        if self.sets:
             fits = []
             for d in self.sets:
                 net.head = EM(*self.args, **{**self.kw, **d}).to(self.mu.device)
@@ -406,6 +410,7 @@ HEADS = {
     "EM_none_s": (EM, dict(em_tok=False, em_rel=False, one_se=True)),
     "EM3_loo": (EM, dict(rounds=3, sharp="loo")),
     "EM_cold": (EM, dict(cold=True)),                   # control: closed-form attention, random classifier
+    **{k: (EM, v) for k, v in EM_VARIANTS.items()},     # V3 (= EM2s) and its ablations, as in the final module
 }
 
 

@@ -12,8 +12,7 @@ Why v1 / v2.1 did not beat the standard head, and what changes here (measurement
      token is compared with its best match in the other segment BEFORE pooling.
 
 Streams X of token vectors, for each segment s (a single text has one segment and only the first kind of stream):
-    h_i                                the encoder's states at the depths `tok`: the last layer, or embeddings, middle and
-                                       last layer (depths="loo": whichever the leave-one-out loss of the start prefers)
+    h_i                                the encoder's last hidden states (`tok` can add other depths; no gain on average)
     r_i = [|x_i - g_i| ; x_i * g_i]    x_i compared with its soft match g_i = sum_j softmax_j(cos(x_i, x_j) / t) x_j in the
                                        other segment; x are the token embeddings ("emb") and the last states ("last")
 Two views of every stream, the two limiting cases of where the evidence for a label can sit:
@@ -24,9 +23,13 @@ f = [c ; every m ; every a], standardised with one mean and scale per feature;  
 fit_start(): M-step: ridge classifier on [c ; every m]; its class directions delta_k are the first queries.
     E-step: q_k = sharp * delta_k / sd(delta_k . (X_i - m)), so alpha_ik is the posterior that token i carries the evidence.
     M-step: ridge classifier on all of f gives W, b. `rounds` repeats E and M. The exact leave-one-out loss on the train
-    rows chooses the ridge penalty, the round and the depths, so nothing is tuned by hand and no dev or test row is used.
-interpolate(start, best, w): the start and the fine-tuned model are two working models with the same architecture, and weights
-    between them can be better than both (--mix of eval/run_sinhala_glue.py chooses w on dev). A random start has no such path.
+    rows chooses the ridge penalty and the round, so nothing is tuned by hand and no dev or test row is used.
+
+    tok = AutoTokenizer.from_pretrained(path)
+    model = EMDualPoolingClassifier.from_pretrained(path, num_labels=3, pair=True, tokenizer=tok, **EM_VARIANTS["V3"]).cuda()
+    model.fit_start(train_token_ids, train_labels, tok.pad_token_id)        # lists of token ids, as the tokenizer returns them
+    loss = model(input_ids, attention_mask, labels=labels).loss             # then fine-tune as usual
+    model.save_pretrained(folder)                                           # from_pretrained(folder) gives the classifier back
 """
 import json
 import os
@@ -41,16 +44,14 @@ from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_speci
 
 EM_CONFIG, EM_WEIGHTS = "dual_pooling_em.json", "dual_pooling_em.safetensors"
 LAYERS = {"emb": 0.0, "last": 1.0}                                          # depth in the encoder; 0.5 is its middle layer
-DEPTH_SETS = ({"tok": ("last",)}, {"tok": ("emb", 0.5, "last")})            # depths="loo": see EMDualPoolingClassifier
-# heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: V3's settings follow the dev screen.
-V3 = dict(rounds=2, one_se=True, depths="loo")
+# heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: the check on helabert_base is running.
+V3 = dict(rounds=2, one_se=True)
 EM_VARIANTS = {
     "V3": V3,                                                               # the full head
     "V3mean": dict(V3, em_tok=False, em_rel=False),                         # mean views only: what the attention adds
     "V3rand": dict(V3, rand_q=True, rounds=1),                              # attention in random directions
     "V3norel": dict(V3, rel=()),                                            # no token relations
-    "V3last": dict(rounds=2, one_se=True, tok=("last",)),                   # token states of the last layer only
-    "V3deep": dict(rounds=2, one_se=True, tok=("emb", 0.5, "last")),        # token states at three depths on every task
+    "V3deep": dict(V3, tok=("emb", 0.5, "last")),                           # token states of embeddings, middle and last layer
     "V3cold": dict(V3, cold=True),                                          # classifier from random numbers
     "V3cls": dict(one_se=True, tok=(), rel=()),                             # the standard head with the closed-form start
 }
@@ -136,6 +137,7 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
 
 
 # ---------------------------------------------------------------- the start and the fine-tuned model in one model
+# Not part of v3. For --mix of eval/run_sinhala_glue.py, which was tested on dev and not adopted (dual_pooling_v3.md, section 5).
 
 def calibrated_loss(y, z) -> float:
     """The lowest log loss of a z + b over a >= 0 and one bias per class (for one output: the lowest squared error over a >= 0
@@ -311,25 +313,18 @@ class EMDualPoolingHead(nn.Module):
 
 class EMDualPoolingClassifier(nn.Module):
     """A Hugging Face encoder plus EMDualPoolingHead. Cross-entropy loss, or MSE when num_labels == 1. Call fit_start()
-    with the train rows before fine-tuning. Same interface as DualPoolingClassifier (dual_pooling_head.py).
-    depths: a sequence of settings of the head's `tok`/`rel`; fit_start() fits the start with each of them and keeps the
-    head whose leave-one-out loss on the train rows is lowest ("loo": DEPTH_SETS). Until then the head has the last one."""
+    with the train rows before fine-tuning. Same interface as DualPoolingClassifier (dual_pooling_head.py)."""
 
     def __init__(self, encoder: nn.Module, num_labels: int, pair: bool, special_token_ids: Iterable[int],
-                 cls_token_id: int, sep_token_id: int, depths=None, **head_kwargs):
+                 cls_token_id: int, sep_token_id: int, **head_kwargs):
         super().__init__()
         self.encoder, self.num_labels, self.pair = encoder, num_labels, bool(pair)
         self.cls_token_id, self.sep_token_id = int(cls_token_id), int(sep_token_id)
         self.register_buffer("special_ids", torch.tensor(sorted({int(i) for i in special_token_ids}), dtype=torch.long),
                              persistent=False)
         head_kwargs.setdefault("dropout", getattr(encoder.config, "hidden_dropout_prob", 0.1))
-        self.depths = [dict(d) for d in (DEPTH_SETS if depths == "loo" else depths or ())]
-        self._set_head({**head_kwargs, **(self.depths[-1] if self.depths else {})})
-
-    def _set_head(self, kwargs):
-        self.head_kwargs = {k: tuple(v) if isinstance(v, list) else v for k, v in kwargs.items()}
-        self.head = EMDualPoolingHead(self.encoder.config.hidden_size, self.num_labels, self.pair,
-                                      **self.head_kwargs).to(self.special_ids.device)
+        self.head_kwargs = {k: tuple(v) if isinstance(v, list) else v for k, v in head_kwargs.items()}
+        self.head = EMDualPoolingHead(encoder.config.hidden_size, num_labels, self.pair, **self.head_kwargs)
 
     @classmethod
     def from_pretrained(cls, path: str, num_labels: Optional[int] = None, pair: Optional[bool] = None, tokenizer=None,
@@ -408,16 +403,6 @@ class EMDualPoolingClassifier(nn.Module):
                     enc = self.encode(x.to(dev), mask.to(dev))
                 yield (*enc, torch.tensor(g, device=dev))
         y = torch.as_tensor(labels, device=dev, dtype=torch.float if self.num_labels == 1 else torch.long)
-        if self.depths:
-            base, fits = self.head_kwargs, []
-            for d in self.depths:
-                self._set_head({**base, **d})
-                fits.append((self.head.eval().fit_start(batches, y)["loo_loss"], self.head_kwargs, self.head))
-            _, self.head_kwargs, self.head = min(fits, key=lambda x: x[0])
-            info = self.head.info
-            info["depths"] = {"kept": str(self.depths[[f[2] for f in fits].index(self.head)]),
-                              "loo_loss": {str(d): f[0] for d, f in zip(self.depths, fits)}}
-        else:
-            info = self.head.fit_start(batches, y)
+        info = self.head.fit_start(batches, y)
         self.train(was_training)
         return info

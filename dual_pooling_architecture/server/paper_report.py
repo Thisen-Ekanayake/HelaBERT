@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tables for the runs of lab.py --paper (ablation_plan.md 8.6): the paper's four tasks under the paper's own protocol.
 
-    python paper_report.py v3/paper*.jsonl [--ref L_auto] [--vs A V1] [--show A P V1 F] [--tex FILE]
+    python paper_report.py v3/paper*.jsonl [--ref V3] [--vs A V1] [--show A P V1 F] [--tex FILE]
 
 Primary: macro F1 (x100) of the model after the last epoch, mean +/- std over the splits, and paired differences ref - other with a
 t-interval corrected for overlapping training sets (Nadeau and Bengio 2003: variance s^2 (1/k + n_test / n_train)), Holm over all
@@ -35,7 +35,7 @@ def corrected_t(d, ratio):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
-    ap.add_argument("--ref", default="L_auto")
+    ap.add_argument("--ref", default="V3")
     ap.add_argument("--vs", nargs="*", default=["A", "V1"])
     ap.add_argument("--show", nargs="*", default=["A", "P", "V1", "F"])
     ap.add_argument("--dry", action="store_true", help="the runs of --paper dry (training rows only)")
