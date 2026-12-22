@@ -37,6 +37,8 @@ from collections import defaultdict  # noqa: E402
 import numpy as np  # noqa: E402
 from scipy import stats  # noqa: E402
 
+from summarize import mixed  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNNER_DIR = os.environ.get("RUNNER_DIR") or next(
     d for d in (os.path.join(HERE, "repo/eval"), os.path.join(HERE, "../../eval"), HERE)
@@ -53,7 +55,10 @@ def load(folders):
                 raise SystemExit(f"{head_dir}/{model}/{task} is in both {seen[(model, task, head_dir)]} and {folder}")
             seen[(model, task, head_dir)] = folder
             with open(path) as f:
-                res[(model, task)][head_dir] = (json.load(f), os.path.dirname(path))
+                r = json.load(f)
+            res[(model, task)][head_dir] = (r, os.path.dirname(path))
+            if mixed(r):  # --mix: the mixture of the start and the best checkpoint, as a head of its own
+                res[(model, task)][head_dir + "+mix"] = (mixed(r), os.path.dirname(path))
     return res
 
 
@@ -187,7 +192,7 @@ def main():
             r, task_dir = heads[h]
             for x in r["runs"]:
                 with open(os.path.join(task_dir, x.get("dir", f"run{x['run']}"), "test_predictions.json")) as f:
-                    pred = json.load(f)["pred"]
+                    pred = json.load(f)[r.get("pred_key", "pred")]
                 if len(pred) != n:
                     raise SystemExit(f"{h}/{model}/{task} run {x['run']}: {len(pred)} predictions, {n} labels")
                 score = float(harness(gold, pred))
