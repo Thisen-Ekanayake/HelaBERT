@@ -3,8 +3,8 @@
 
     python summarize.py outputs/T1 outputs/T2 [--ref F --vs A J B D ...]
 
-Reads every <tier>/<head dir>/<model>/<task>/results.json under the given folders (a head dir that appears in two
-folders is an error). For each model and task it prints:
+Reads every <tier>/<head dir>/<model>/<task>/results.json under the given folders. If a task of a head is in two folders, one must
+be the other with runs added (the runs they share must have the same test scores), and the longer one counts. For each model and task it prints:
   - each head: test metric mean +/- std (ddof = 0, as the harness reports) over its runs, the number of runs, the
     restarts (restart rule: failed attempts that were redone, runs still failed, unused attempts), best dev,
     minutes per run, and diagnostics means (alpha entropy, |W_q c| / |w|, prediction agreement);
@@ -22,19 +22,30 @@ from collections import defaultdict
 T975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
 
 
-def load(folders):
-    res = defaultdict(dict)  # (model, task) -> head_dir -> results
-    seen = {}
+def read(folders, first=0):
+    """(model, task) -> head_dir -> (results, task_dir); first: only the runs 0 .. first-1 of every head."""
+    res = defaultdict(dict)
     for folder in folders:
         for path in sorted(glob.glob(os.path.join(folder, "*", "*", "*", "results.json"))):
             head_dir, model, task = path.split(os.sep)[-4:-1]
-            key = (model, task, head_dir)
-            if key in seen:
-                raise SystemExit(f"{head_dir}/{model}/{task} is in both {seen[key]} and {folder}")
-            seen[key] = folder
             with open(path) as f:
-                res[(model, task)][head_dir] = json.load(f)
+                new = json.load(f), os.path.dirname(path)
+            old = res[(model, task)].get(head_dir)
+            if old:
+                a, b = ({x["run"]: x["test"] for x in r["runs"]} for r, _ in (old, new))
+                if any(a[i] != b[i] for i in a.keys() & b.keys()) or not (a.keys() <= b.keys() or b.keys() <= a.keys()):
+                    raise SystemExit(f"{old[1]} and {new[1]} hold different runs")
+            if not old or len(new[0]["runs"]) > len(old[0]["runs"]):
+                res[(model, task)][head_dir] = new
+    if first:
+        for heads in res.values():
+            for r, _ in heads.values():
+                r["runs"] = [x for x in r["runs"] if x["run"] < first]
     return res
+
+
+def load(folders):
+    return {k: {h: r for h, (r, _) in heads.items()} for k, heads in read(folders).items()}
 
 
 def runs_by_index(r):

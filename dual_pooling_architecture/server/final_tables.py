@@ -2,7 +2,7 @@
 """The final tables of dual pooling v3 (ablation_plan.md, section 8), written from the result files, so no number is copied by hand.
 
     python final_tables.py outputs/T1 outputs/T2 outputs/T3 outputs/V3 [--ref head_V3] [--base head_A]
-                           [--show head_A head_P head_B head_F] [--models ...] [--tasks ...] [--reps 10000] [--tex FILE]
+                           [--show head_A head_P head_B head_F] [--models ...] [--tasks ...] [--first 5] [--reps 10000] [--tex FILE]
 
 One row per encoder and task: mean +/- std over the runs of every head in --show and of --ref, the paired difference ref - base with
 its 95% t-interval, and Holm-adjusted p-values (paired t over the runs; paired bootstrap over the test rows, bootstrap.py) over the
@@ -39,13 +39,14 @@ def main():
     ap.add_argument("--show", nargs="*", default=["head_A", "head_P", "head_B", "head_F"])
     ap.add_argument("--models", nargs="*", default=list(MODELS))
     ap.add_argument("--tasks", nargs="*", default=list(TASKS))
+    ap.add_argument("--first", type=int, default=0, help="only the first N runs of every head, when some have more than others")
     ap.add_argument("--reps", type=int, default=10000)
     ap.add_argument("--tex")
     a = ap.parse_args()
-    res = bootstrap.load(a.folders)
+    res = bootstrap.read(a.folders, a.first)
     others = [h for h in dict.fromkeys([a.base, *a.show]) if h != a.ref]
     rows = bootstrap.compare(argparse.Namespace(folders=a.folders, ref=a.ref, vs=others, reps=a.reps, seed=0, chunk=250,
-                                                models=a.models, tasks=a.tasks, shared=True))
+                                                models=a.models, tasks=a.tasks, first=a.first, shared=True))
     by = {(r["model"], r["task"], r["other"]): r for r in rows}
 
     def score(m, t, h):
@@ -74,6 +75,9 @@ def main():
         tex.append(" & ".join([first, TASKS[t]] + [("--" if v is None else (rf"\textbf{{{v[0]:.2f}}}" if v[0] == top else f"{v[0]:.2f}"))
                                                   for v in s.values()]
                               + [rf"${r['mean']:+.2f}${star(max(r['p_t_holm'], r['p_b_holm']))}"]) + r" \\")
+
+    counts = {name(h): sorted({v[2] for m, t in cells for v in [score(m, t, h)] if v}) for h in heads}
+    print("\nRuns per cell: " + ", ".join(f"{h} {'/'.join(map(str, n))}" for h, n in counts.items()) + ".")
 
     def pooled(other):
         for label, some in (("all rows", cells), ("without STS", [c for c in cells if c[1] != "sts"])):

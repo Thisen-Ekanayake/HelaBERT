@@ -3,7 +3,7 @@
 
     python bootstrap.py outputs/T1 outputs/T2 [--ref head_F] [--vs head_A head_J ...] [--reps 10000] [--seed 0]
 
-Reads every <tier>/<head dir>/<model>/<task>/results.json under the given folders, like summarize.py, and each
+Reads every <tier>/<head dir>/<model>/<task>/results.json under the given folders (summarize.read), and each
 run's test predictions (<run dir>/test_predictions.json; with the restart rule, the kept attempt's dir). The
 test labels come from the runner's own data loaders (eval/run_sinhala_glue.py), and every run's test score is
 recomputed and checked against results.json before anything else.
@@ -27,7 +27,6 @@ for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_v, "2")
 
 import argparse  # noqa: E402
-import glob  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import sys  # noqa: E402
@@ -37,24 +36,12 @@ from collections import defaultdict  # noqa: E402
 import numpy as np  # noqa: E402
 from scipy import stats  # noqa: E402
 
+from summarize import read  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNNER_DIR = os.environ.get("RUNNER_DIR") or next(
     d for d in (os.path.join(HERE, "repo/eval"), os.path.join(HERE, "../../eval"), HERE)
     if os.path.isfile(os.path.join(d, "run_sinhala_glue.py")))
-
-
-def load(folders):
-    """(model, task) -> head_dir -> (results, task_dir); a head dir in two folders is an error."""
-    res, seen = defaultdict(dict), {}
-    for folder in folders:
-        for path in sorted(glob.glob(os.path.join(folder, "*", "*", "*", "results.json"))):
-            head_dir, model, task = path.split(os.sep)[-4:-1]
-            if (model, task, head_dir) in seen:
-                raise SystemExit(f"{head_dir}/{model}/{task} is in both {seen[(model, task, head_dir)]} and {folder}")
-            seen[(model, task, head_dir)] = folder
-            with open(path) as f:
-                res[(model, task)][head_dir] = (json.load(f), os.path.dirname(path))
-    return res
 
 
 # ------------------------------------------------------------------ metrics on weighted resamples
@@ -149,7 +136,7 @@ def fmt_p(p):
 
 
 def compare(a):
-    """One dict per (model, task, other head) for the options of main(): folders, ref, vs, reps, seed, chunk, tasks, models.
+    """One dict per (model, task, other head) for the options of main(): folders, ref, vs, reps, seed, chunk, tasks, models, first.
     a.shared (final_tables.py): the same resamples of a task's test rows for every model, and the resampled and per-run differences
     are returned too ("d_boot", "d_runs"), so that they can be averaged over models and tasks."""
     sys.path.insert(0, RUNNER_DIR)
@@ -157,7 +144,7 @@ def compare(a):
     loaders = {"sa": rsg.data_sa, "old": rsg.data_old, "nhp": rsg.data_nhp, "sts": rsg.data_sts}
     gold_of = {}
 
-    res = load(a.folders)
+    res = read(a.folders, a.first)
     rows = []  # one per (model, task, other)
     for (model, task) in sorted(res):
         heads = res[(model, task)]
@@ -249,6 +236,7 @@ def main():
     ap.add_argument("--vs", nargs="*", default=None, help="head dirs to compare with --ref (default: all others)")
     ap.add_argument("--models", nargs="*", help="only these models (the Holm families then cover them alone)")
     ap.add_argument("--tasks", nargs="*", help="only these tasks (likewise)")
+    ap.add_argument("--first", type=int, default=0, help="only the first N runs of every head (default: all)")
     ap.add_argument("--reps", type=int, default=10000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--chunk", type=int, default=250, help="resamples per block (memory: chunk x test size)")
