@@ -1,17 +1,19 @@
 """Dual pooling v3: segment-aware dual pooling of tokens and token relations, started by a closed-form EM round.
 
 Why v1 / v2.1 did not beat the standard head, and what changes here (measurements and proofs: dual_pooling_v3.md):
-  1. At the usual learning rate of 2e-5 a classification head does not learn. Adam moves an entry by at most about the
-     learning rate per step; over a whole run that is a tenth of the random start, and the trained classifier still has
-     cosine 0.9999 with its random start. So the attention view looked in random places and both pooled views were read
-     through a random projection. Here the attention queries and the classifier START at a closed-form solution on the
-     pretrained features (train rows only).
+  1. At the usual learning rate of 2e-5 a classification head hardly learns. Adam moves an entry by at most about the
+     learning rate per step, and after a whole run every trained head still has cosine 0.998 or more with its random start
+     (0.9998 for the standard head). So it is the encoder that adapts its states to a random readout, and to queries that
+     first look in random places. With enough data it gets there, and then all heads tie; with little data it does not.
+     Here the attention queries and the classifier START at a closed-form solution on the pretrained features (train rows
+     only), and fine-tuning only has to add what the features lack.
   2. For a pair of texts, one pooling over both dilutes the short text by its share of the tokens, and no function that
      adds up what each text says alone can tell whether two texts match. Here every segment is pooled separately, and each
      token is compared with its best match in the other segment BEFORE pooling.
 
 Streams X of token vectors, for each segment s (a single text has one segment and only the first kind of stream):
-    h_i                                the encoder's states at the depths `tok` (embeddings, middle, last layer)
+    h_i                                the encoder's states at the depths `tok`: the last layer, or embeddings, middle and
+                                       last layer (depths="loo": whichever the leave-one-out loss of the start prefers)
     r_i = [|x_i - g_i| ; x_i * g_i]    x_i compared with its soft match g_i = sum_j softmax_j(cos(x_i, x_j) / t) x_j in the
                                        other segment; x are the token embeddings ("emb") and the last states ("last")
 Two views of every stream, the two limiting cases of where the evidence for a label can sit:
@@ -21,8 +23,10 @@ f = [c ; every m ; every a], standardised with one mean and scale per feature;  
 
 fit_start(): M-step: ridge classifier on [c ; every m]; its class directions delta_k are the first queries.
     E-step: q_k = sharp * delta_k / sd(delta_k . (X_i - m)), so alpha_ik is the posterior that token i carries the evidence.
-    M-step: ridge classifier on all of f gives W, b. `rounds` repeats E and M. The ridge penalty (and, if asked, sharp)
-    minimise the exact leave-one-out loss, so nothing is tuned by hand and no dev or test row is used.
+    M-step: ridge classifier on all of f gives W, b. `rounds` repeats E and M. The exact leave-one-out loss on the train
+    rows chooses the ridge penalty, the round and the depths, so nothing is tuned by hand and no dev or test row is used.
+interpolate(start, best, w): the start and the fine-tuned model are two working models with the same architecture, and weights
+    between them can be better than both (--mix of eval/run_sinhala_glue.py chooses w on dev). A random start has no such path.
 """
 import json
 import os
