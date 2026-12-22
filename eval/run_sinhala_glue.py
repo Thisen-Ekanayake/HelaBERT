@@ -95,7 +95,7 @@ from sinhala_glue.tasks.semantic_textual_similarity.evaluation import pearson_co
 from sinhala_glue.tasks.sentiment_analysis.evaluation import macro_f1, weighted_f1  # noqa: E402
 from sinhala_glue.text_classification.text_classification_model import TextClassificationModel  # noqa: E402
 from sinhala_glue.token_classification.token_classification_model import TokenClassificationModel  # noqa: E402
-from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier  # noqa: E402
+from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier, interpolate, mixing_weight  # noqa: E402
 from dual_pooling_head import VARIANTS, DualPoolingClassifier, pool_stats  # noqa: E402
 
 HEADS = ["P"] + list(VARIANTS) + list(EM_VARIANTS)
@@ -329,6 +329,28 @@ def set_head(model, a, num_labels, train, labels_list):
     return {"n_head_params": sum(params[n].numel() for n in names), **extra}
 
 
+def mix_with_start(best, start, dev, labels_list, metric):
+    """--mix: put (1 - w) start + w best checkpoint into `best`; start is the state dict from before training, w is
+    fitted on the dev split (mixing_weight). Returns what to record: w and the dev scores of the start, the best
+    checkpoint and the mixture (the last one is optimistic: w was fitted on the same rows)."""
+    texts = (dev[["text_a", "text_b"]].astype(str).values.tolist() if "text_a" in dev.columns
+             else dev["text"].astype(str).tolist())
+    gold = [labels_list.index(v) for v in dev["labels"]] if labels_list else dev["labels"].astype(float).tolist()
+
+    def outputs():
+        return np.asarray(best.predict(texts)[1], dtype=np.float64).reshape(len(texts), -1)
+
+    def score(z):
+        return float(macro_f1(gold, z.argmax(1).tolist()) if labels_list else spearman_corr(gold, z[:, 0].tolist()))
+    end = {k: v.detach().cpu().clone() for k, v in best.model.state_dict().items()}
+    z1 = outputs()
+    best.model.load_state_dict(start)
+    z0 = outputs()
+    w = mixing_weight(gold, z0, z1)
+    best.model.load_state_dict(interpolate(start, end, w))
+    return {"weight": w, "dev": {metric: {"start": score(z0), "best": score(z1), "mixed": score(outputs())}}}
+
+
 def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_examples=512):
     """pool_stats of the best checkpoint over the test set, tokenised as the harness does (truncated at 512).
     Returns (summary for results.json, per-example lists for test_predictions.json). pred_agree (pred_max_abs_diff
@@ -384,7 +406,7 @@ def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_ex
 def settings_of(a):
     return {"lr": 2e-5, "batch": 32, "epochs": a.epochs, "warmup_ratio": 0.06, "weight_decay": 1e-8,
             "max_len": 512, "fp16": True, "n_runs": a.runs, "max_train": a.max_train,
-            "head": a.head, "head_lr": a.head_lr}
+            "head": a.head, "head_lr": a.head_lr, **({"mix": True} if a.mix else {})}
 
 
 def run_dir(run):
@@ -465,6 +487,9 @@ def write_results(task_dir, task, metric, runs, a):
                "complete": len(runs) == a.runs and not any(needs_restart(r, metric, a) for r in runs),
                "mean": float(vals.mean()), "std": float(vals.std()), "max": float(vals.max()),  # std: ddof=0
                "settings": settings_of(a)}
+    if a.mix:
+        mix = np.array([r["mix"]["test"][metric] for r in runs])
+        summary["mix"] = {"mean": float(mix.mean()), "std": float(mix.std()), "max": float(mix.max())}
     if a.restart_below is not None:
         summary["restart_rule"] = {"below": a.restart_below, "max_restarts": a.max_restarts,
                                    "manual_seed": f"{MANUAL_SEED} + attempt",
@@ -590,6 +615,8 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
             if first:
                 print(f"   head {a.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
                       f", head lr {a.head_lr or args.learning_rate}", flush=True)
+        if a.mix:
+            start = {k: v.detach().cpu().clone() for k, v in model.model.state_dict().items()}
         model.train_model(temp_train, eval_df=temp_eval, **metrics)
         del model  # off the GPU before the best checkpoint is loaded
         free_gpu()
@@ -599,16 +626,23 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         if a.head and a.head != "P":  # the harness reloads its own head class; put the trained one back
             best.model = (EMDualPoolingClassifier if a.head in EM_VARIANTS else
                           DualPoolingClassifier).from_pretrained(args.best_model_dir)
-        preds, _ = best.predict(to_predict)
-        preds = [p.item() if hasattr(p, "item") else p for p in preds]
-        if kind == "reg":
-            scores = {"spearman_corr": spearman_corr(test_gold, preds), "pearson_corr": pearson_corr(test_gold, preds),
-                      "rmse": float(rmse(test_gold, preds))}
-        else:
-            scores = {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
+
+        def test_scores():
+            preds, _ = best.predict(to_predict)
+            preds = [p.item() if hasattr(p, "item") else p for p in preds]
+            if kind == "reg":
+                return preds, {"spearman_corr": spearman_corr(test_gold, preds),
+                               "pearson_corr": pearson_corr(test_gold, preds), "rmse": float(rmse(test_gold, preds))}
+            return preds, {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
+        preds, scores = test_scores()
         dump = {"pred": preds}
         if a.head in VARIANTS:
             extra["diagnostics"], dump["diag"] = diagnose(best, to_predict, preds, kind, labels_list)
+        if a.mix:  # beside the run's own scores, which stay as they are
+            extra["mix"] = mix_with_start(best, start, temp_eval, labels_list, metric)
+            dump["pred_mix"], mixed = test_scores()
+            extra["mix"]["test"] = {k: float(v) for k, v in mixed.items()}
+            del start
 
     progress = pd.read_csv(os.path.join(out_dir, "training_progress_scores.csv"))
     best_row = progress.loc[progress[metric].idxmax()]
@@ -629,6 +663,10 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         runs[i] = run
     print(f"   run {i}{f' (attempt {attempt})' if attempt else ''}: test {metric} {scores[metric]:.4f} | best dev "
           f"{metric} {run['best_dev'][metric]:.4f} at step {run['best_dev']['step']} | {run['minutes']} min", flush=True)
+    if "mix" in extra:
+        m = extra["mix"]
+        print(f"   mixed with the start (weight of the best checkpoint {m['weight']:.2f}): test {metric} "
+              f"{m['test'][metric]:.4f} | dev " + ", ".join(f"{k} {v:.4f}" for k, v in m["dev"][metric].items()), flush=True)
     if "diagnostics" in extra:
         print("   diagnostics: " + ", ".join(f"{k} {v:.4g}" for k, v in extra["diagnostics"].items()), flush=True)
     with open(os.path.join(out_dir, "test_predictions.json"), "w") as f:
@@ -657,6 +695,8 @@ def main():
                                                   "pooling with the closed-form start (EM_VARIANTS)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
+    ap.add_argument("--mix", action="store_true", help="also test the mixture of the model before training and the best "
+                                                       "checkpoint, its weight fitted on the dev split (recorded as mix)")
     ap.add_argument("--restart-below", metavar="X | const+M",
                     help="restart rule: redo a run whose best dev score (the task's target metric) is below X, or "
                          "(sa, old, nhp) below const+M = the macro F1 that predicting a single class gets on the "
@@ -680,8 +720,8 @@ def main():
                 a.restart_below = float(a.restart_below)
             except ValueError:
                 sys.exit(f"--restart-below takes a number or const+M, not {a.restart_below!r}")
-    if a.head and any(TASK_CFG[t][0] == "token" for t in tasks):
-        sys.exit("--head applies to the sentence-level tasks only (sa old nhp sts)")
+    if (a.head or a.mix) and any(TASK_CFG[t][0] == "token" for t in tasks):
+        sys.exit("--head and --mix apply to the sentence-level tasks only (sa old nhp sts)")
     if a.head_lr and not a.head:
         sys.exit("--head-lr needs --head")
     if a.resume and a.overwrite:

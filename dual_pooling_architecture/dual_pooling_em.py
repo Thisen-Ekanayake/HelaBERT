@@ -36,7 +36,7 @@ from torch import nn
 from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_special_ids, content_mask
 
 EM_CONFIG, EM_WEIGHTS = "dual_pooling_em.json", "dual_pooling_em.safetensors"
-LAYERS = {"emb": 0, "last": -1}
+LAYERS = {"emb": 0.0, "last": 1.0}                                          # depth in the encoder; 0.5 is its middle layer
 # heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: V3's settings follow the dev screen.
 EM_VARIANTS = {
     "V3": dict(rounds=2, one_se=True),                                      # the full head
@@ -127,6 +127,62 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
                                                               "leverage": lev}
 
 
+# ---------------------------------------------------------------- the start and the fine-tuned model in one model
+
+def mixing_weight(y, z0, z1) -> float:
+    """How far to go from the start (scores z0) to the fine-tuned model (z1), from held-out rows: a in [0, 1].
+
+    Weights move so little in fine-tuning that the network is nearly linear in the change: the model at
+    (1 - a) start + a tuned outputs about (1 - a) z0 + a z1. That beats both ends whenever each knows something the other does
+    not and the start is good enough (dual_pooling_v3.md, Proposition 7), which needs a fitted head at the start. w0, w1 >= 0
+    and b minimise the convex log loss of w0 z0 + w1 z1 + b (squared error for one output); a = w1 / (w0 + w1). The scale
+    w0 + w1 is left out: it only says how overconfident the scores are."""
+    z0, z1 = (torch.as_tensor(z).double().reshape(len(y), -1) for z in (z0, z1))
+    reg = z0.shape[1] == 1
+    y = torch.as_tensor(y).double() if reg else torch.as_tensor(y).long()
+    z0, z1 = (z - z.mean(0 if reg else 1, keepdim=True) for z in (z0, z1))
+    s0, s1 = z0.std() + 1e-12, z1.std() + 1e-12
+    Z = torch.stack([z0 / s0, z1 / s1])                                     # both at unit scale
+    if reg:                                                                 # non-negative least squares in two unknowns
+        Z, t = Z[:, :, 0], y - y.mean()
+        w = torch.linalg.solve(Z @ Z.T + 1e-9 * len(y) * torch.eye(2).double(), Z @ t)
+        if (w < 0).any():
+            one = (Z @ t / (Z ** 2).sum(1)).clamp(min=0)
+            i = int((((one[:, None] * Z - t) ** 2).sum(1)).argmin())
+            w = torch.zeros(2).double()
+            w[i] = one[i]
+    else:
+        def fit(on):                                                        # Newton's method on (w of the models in on, b)
+            X = torch.cat([Z[on].permute(1, 2, 0), torch.eye(Z.shape[2]).double().expand(len(y), -1, -1)], 2)   # n, C, p
+            p, T = torch.zeros(X.shape[2]).double(), F.one_hot(y, Z.shape[2]).double()
+            loss = lambda p: -(torch.log_softmax(X @ p, 1) * T).sum()       # noqa: E731
+            for _ in range(50):
+                q = torch.softmax(X @ p, 1)
+                g = torch.einsum("ncp,nc->p", X, q - T)
+                m = torch.einsum("ncp,nc->np", X, q)
+                H = torch.einsum("ncp,nc,ncr->pr", X, q, X) - m.T @ m + 1e-8 * len(y) * torch.eye(len(p)).double()
+                d, k = torch.linalg.solve(H, g), 1.0
+                while loss(p - k * d) > loss(p) - 1e-4 * k * (g @ d) and k > 1e-6:
+                    k /= 2
+                p = p - k * d
+                if (g @ d) < 1e-9 * len(y):
+                    break
+            return p[:len(on)], loss(p).item()
+        w, _ = fit([0, 1])
+        if (w < 0).any():                                                   # the best corner: one of the two models alone
+            alone = [fit([i]) for i in (0, 1)]
+            i = min((0, 1), key=lambda i: alone[i][1] if alone[i][0][0] > 0 else float("inf"))
+            w = torch.zeros(2).double()
+            w[i] = max(alone[i][0][0].item(), 0.0)
+    w = w / torch.stack([s0, s1])
+    return float(w[1] / w.sum()) if w.sum() > 0 else 1.0
+
+
+def interpolate(start, end, a: float):
+    """(1 - a) start + a end of two state dicts of the same model; what is not a float comes from end."""
+    return {k: torch.lerp(start[k].to(v), v, a) if v.is_floating_point() else v for k, v in end.items()}
+
+
 # ---------------------------------------------------------------- pooling
 
 def mean_pool(h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
@@ -155,18 +211,19 @@ class EMDualPoolingHead(nn.Module):
     states if needs_layers, else the last one. num_labels = 1 is regression (its two directions are +delta, -delta)."""
 
     def __init__(self, hidden_size: int, num_labels: int, pair: bool, dropout: float = 0.1,
-                 tok: bool = True, rel: Sequence[str] = ("emb", "last"), t: float = 0.05, sharp=1.0, rounds: int = 1,
+                 tok=True, rel: Sequence = ("emb", "last"), t: float = 0.05, sharp=1.0, rounds: int = 1,
                  em_tok: bool = True, em_rel: bool = True, cls: bool = True, rand_q: bool = False, cold: bool = False,
                  one_se: bool = False):
         super().__init__()
         H, C = hidden_size, num_labels
         self.C, self.K, self.t, self.sharp, self.rounds, self.info = C, max(C, 2), t, sharp, rounds, {}
-        self.pair, self.cls, self.tok, self.rand_q, self.cold, self.one_se = pair, cls, tok, rand_q, cold, one_se
-        self.layers = [LAYERS[r] for r in rel] if pair else []
-        self.needs_layers = 0 in self.layers
+        self.pair, self.cls, self.rand_q, self.cold, self.one_se = pair, cls, rand_q, cold, one_se
+        self.tok, self.rel = ([LAYERS.get(d, d) for d in x] for x in          # depths of the token and relation streams
+                              (("last",) * tok if isinstance(tok, bool) else tok, rel if pair else ()))
+        self.needs_layers = any(d != 1.0 for d in self.tok + self.rel)
         S = 2 if pair else 1
-        self.dims = [H] * (S * tok) + [2 * H] * (S * len(self.layers))      # one entry per (stream, segment)
-        on = [em_tok] * (S * tok) + [em_rel] * (S * len(self.layers))       # which of them get an attention view
+        self.dims = [H] * (S * len(self.tok)) + [2 * H] * (S * len(self.rel))   # one entry per (stream, segment)
+        on = [em_tok] * (S * len(self.tok)) + [em_rel] * (S * len(self.rel))    # which of them get an attention view
         self.query = nn.ParameterDict({str(j): nn.Parameter(torch.zeros(self.K, d))
                                        for j, (d, o) in enumerate(zip(self.dims, on)) if o})
         self.n_cls = H * cls
@@ -179,9 +236,9 @@ class EMDualPoolingHead(nn.Module):
     def streams(self, hidden, ma, mb):
         """c and [(X, mask)] in the order of self.dims, in fp32."""
         h = (hidden[-1] if self.needs_layers else hidden).float()
-        out = [(h, m) for m in ((ma, mb) if self.pair else (ma,))] if self.tok else []
-        for l in self.layers:
-            x = h if l == -1 else hidden[0].float()
+        at = lambda d: h if d == 1.0 else hidden[round(d * (len(hidden) - 1))].float()             # noqa: E731
+        out = [(at(d), m) for d in self.tok for m in ((ma, mb) if self.pair else (ma,))]
+        for x in map(at, self.rel):
             for m, o in ((ma, mb), (mb, ma)):
                 g, _ = soft_match(x, o, self.t)
                 out.append((torch.cat([(x - g).abs(), x * g], -1), m))

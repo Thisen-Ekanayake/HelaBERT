@@ -357,6 +357,14 @@ HEADS = {
     "EM_loo": (EM, dict(sharp="loo")),
     "EM2": (EM, dict(rounds=2)),
     "EM2s": (EM, dict(rounds=2, one_se=True)),
+    # EM2s with token streams at more depths (0 = embeddings, 1 = last layer)
+    "L_mid": (EM, dict(rounds=2, one_se=True, tok=(0.5, "last"))),
+    "L_emb": (EM, dict(rounds=2, one_se=True, tok=("emb", "last"))),
+    "L_emb_mid": (EM, dict(rounds=2, one_se=True, tok=("emb", 0.5, "last"))),
+    "L_thirds": (EM, dict(rounds=2, one_se=True, tok=(1 / 3, 2 / 3, "last"))),
+    "L_midonly": (EM, dict(rounds=2, one_se=True, tok=(0.5,))),
+    "L_rel3": (EM, dict(rounds=2, one_se=True, tok=("emb", 0.5, "last"), rel=("emb", 0.5, "last"))),
+    "L_all": (EM, dict(rounds=2, one_se=True, tok=tuple(i / 6 for i in range(6)) + ("last",))),
     "EM_none_s": (EM, dict(em_tok=False, em_rel=False, one_se=True)),
     "EM3_loo": (EM, dict(rounds=3, sharp="loo")),
     "EM_cold": (EM, dict(cold=True)),                   # control: closed-form attention, random classifier
