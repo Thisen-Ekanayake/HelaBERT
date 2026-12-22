@@ -5,6 +5,8 @@ import torch.nn.functional as F
 
 from dual_pooling_em import _calibrate
 
+MIX_WEIGHTS = (1.0, 0.75, 0.5, 0.25, 0.0)                                   # of the fine-tuned model
+
 
 def calibrated_loss(y, z) -> float:
     """The lowest log loss of a z + b over a >= 0 and one bias per class (for one output: the lowest squared error over a >= 0

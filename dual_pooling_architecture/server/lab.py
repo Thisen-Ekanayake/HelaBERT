@@ -45,7 +45,7 @@ from transformers.utils import logging as hf_logging  # noqa: E402
 import run_sinhala_glue as R  # noqa: E402
 from dual_pooling_head import special_token_ids  # noqa: E402
 from lab_heads import HEADS, build_head  # noqa: E402
-from mixing import calibrated_loss, interpolate  # noqa: E402
+from mixing import MIX_WEIGHTS, calibrated_loss, interpolate  # noqa: E402
 
 hf_logging.set_verbosity_error()
 PAPER = {  # the paper's four tasks (single texts): text column, label column, dev evaluation interval
@@ -319,7 +319,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         rec.update(test())
     if mix:                                                                 # the mixture of the lowest calibrated dev loss
         tried, mixed = [], []
-        for w in R.MIX_WEIGHTS:
+        for w in MIX_WEIGHTS:
             net.load_state_dict(interpolate(start_state, best_state, w))
             z = predict(net, dev_ids, batcher, a.budget * 4)
             tried.append({"weight": w, "loss": calibrated_loss(dev_y, z), "dev": round(task.score(dev_y, z), 5)})
@@ -332,7 +332,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         os.makedirs(folder, exist_ok=True)
         np.savez_compressed(os.path.join(folder, f"{a.model_name}_{name.replace(':', '-')}_{head_name}_{run}_{seed}.npz"), y=dev_y,
                             steps=[s for s, _ in dev_logits], logits=np.stack([z for _, z in dev_logits]).astype(np.float32),
-                            **({"mix_weights": R.MIX_WEIGHTS, "mix_logits": np.stack(mixed).astype(np.float32)} if mix else {}))
+                            **({"mix_weights": MIX_WEIGHTS, "mix_logits": np.stack(mixed).astype(np.float32)} if mix else {}))
     if getattr(a, "keep_net", False):                                       # for probes: the final model
         rec["net"] = net
     del net, opt, best_state, start_state
@@ -358,8 +358,10 @@ def paper_run(encoder0, H, tok, task, head_name, run, a):
     total, step = steps_epoch * epochs, 0
     plain = {n for n, m in net.named_modules() if isinstance(m, torch.nn.LayerNorm)}
     no_decay = lambda n: n.endswith("bias") or n.rpartition(".")[0] in plain                                     # noqa: E731
-    opt = torch.optim.AdamW([{"params": [p for n, p in net.named_parameters() if no_decay(n) == flat], "weight_decay": wd}
-                             for flat, wd in ((False, 0.01), (True, 0.0))], lr=lr, eps=1e-8, fused=True)
+    head_lr = lr * getattr(net.head, "lr_mult", 1.0)
+    opt = torch.optim.AdamW([{"params": [p for n, p in net.named_parameters() if (no_decay(n), n.startswith("head.")) == (flat, head)],
+                              "weight_decay": wd, "lr": head_lr if head else lr}
+                             for flat, wd in ((False, 0.01), (True, 0.0)) for head in (False, True)], lr=lr, eps=1e-8, fused=True)
     sched, scaler = get_linear_schedule_with_warmup(opt, math.ceil(total * WARMUP), total), torch.amp.GradScaler("cuda")
     for _ in range(epochs):
         net.train()
