@@ -106,7 +106,7 @@ def read_jobs(paths):
                 args += ["--max-train", max_train]
             if restart != "-":
                 args += ["--restart-below", restart]
-            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": NEED_MIB.get(model, 8000),
+            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": NEED_MIB.get(model, 8000), "runs": int(runs),
                          "restart_below": None if restart == "-" else restart,  # a number, or const+M
                          "results": os.path.join(out, model, task, "results.json"),
                          "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
@@ -122,13 +122,13 @@ def same_bar(recorded, wanted):
 
 
 def complete(job):
-    """results.json says complete, and (a job with restart_below) the restart rule has been applied to it."""
+    """results.json says complete, with all runs of the job, and (a job with restart_below) the restart rule applied."""
     try:
         with open(job["results"]) as f:
             r = json.load(f)
     except (OSError, ValueError):
         return False
-    if not r.get("complete"):
+    if not r.get("complete") or len(r.get("runs", [])) < job["runs"]:
         return False
     return job.get("restart_below") is None or same_bar((r.get("restart_rule") or {}).get("below"),
                                                         job["restart_below"])

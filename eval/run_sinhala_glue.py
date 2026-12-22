@@ -433,7 +433,8 @@ def select_attempt(run, metric, a):
 
 def resume_runs(task_dir, task, a):
     """--resume: the runs that an interrupted earlier call of this task finished, read from its results.json (which
-    is rewritten, atomically, after every run). It must have been made with the same model and settings. Folders
+    is rewritten, atomically, after every run). It must have been made with the same model and settings; only --runs may
+    be larger than it was, to add runs to a finished task. Folders
     of runs it did not finish (and of restart attempts it did not finish) are deleted, so those start over. No (or
     an unreadable) results.json: no run finished. Each run re-seeds, so the resumed runs give the numbers an
     uninterrupted call would have."""
@@ -447,7 +448,10 @@ def resume_runs(task_dir, task, a):
             old = None
             print(f"== {task}: --resume: {path} is unreadable, all runs start over", flush=True)
         if old is not None:
-            if old.get("model") != os.path.abspath(a.model) or old.get("settings") != settings_of(a):
+            was, now = dict(old.get("settings") or {}), settings_of(a)
+            if was.get("n_runs", 0) < now["n_runs"]:
+                was["n_runs"] = now["n_runs"]
+            if old.get("model") != os.path.abspath(a.model) or was != now:
                 sys.exit(f"--resume: {path} was made with another model or other settings: "
                          f"{old.get('model')} {old.get('settings')}; use --overwrite to redo it")
             runs = old["runs"]
@@ -665,7 +669,8 @@ def main():
     ap.add_argument("--steps", type=int, default=500, help="with --train-rows: optimisation steps (rounded up to whole epochs)")
     ap.add_argument("--overwrite", action="store_true", help="delete and redo task folders that already hold results")
     ap.add_argument("--resume", action="store_true", help="after a crash: keep the runs a task folder's results.json "
-                                                          "lists as finished and go on from the next run")
+                                                          "lists as finished and go on from the next run; with a larger "
+                                                          "--runs also adds runs to a finished folder")
     ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
                                                   "+ linear), A-J = dual pooling variants (VARIANTS), V3... = dual "
                                                   "pooling with the closed-form start (EM_VARIANTS)")
