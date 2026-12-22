@@ -1,12 +1,13 @@
-"""Dual pooling v3: segment-aware dual pooling of tokens and token relations, started by a closed-form EM round.
+"""Dual pooling v3: segment-aware dual pooling of tokens and token relations, with a head that is solved, not trained.
 
 Why v1 / v2.1 did not beat the standard head, and what changes here (measurements and proofs: dual_pooling_v3.md):
   1. At the usual learning rate of 2e-5 a classification head hardly learns. Adam moves an entry by at most about the
      learning rate per step, and after a whole run every trained head still has cosine 0.998 or more with its random start
      (0.9998 for the standard head). So it is the encoder that adapts its states to a random readout, and to queries that
      first look in random places. With enough data it gets there, and then all heads tie; with little data it does not.
-     Here the attention queries and the classifier START at a closed-form solution on the pretrained features (train rows
-     only), and fine-tuning only has to add what the features lack.
+     Here the attention queries and the classifier are SOLVED in closed form on the pretrained features (train rows only)
+     and stay fixed: the steps that leave a small random head where it is would overwrite a solution that is spread over
+     many pooled features. Fine-tuning changes the encoder only, which has to add what the features lack.
   2. For a pair of texts, one pooling over both dilutes the short text by its share of the tokens, and no function that
      adds up what each text says alone can tell whether two texts match. Here every segment is pooled separately, and each
      token is compared with its best match in the other segment BEFORE pooling.
@@ -24,6 +25,9 @@ fit_start(): M-step: ridge classifier on [c ; every m]; its class directions del
     E-step: q_k = sharp * delta_k / sd(delta_k . (X_i - m)), so alpha_ik is the posterior that token i carries the evidence.
     M-step: ridge classifier on all of f gives W, b. `rounds` repeats E and M. The exact leave-one-out loss on the train
     rows chooses the ridge penalty and the round, so nothing is tuned by hand and no dev or test row is used.
+    `honest`: train row i is read with the queries fitted without row i (exact, no refit). Otherwise its own label would steer
+    its attention, its features would look better than those of new texts, and the leave-one-out loss would be too low.
+    `freeze`: the head's parameters stop requiring gradients; only the encoder is trained from here on.
 
     tok = AutoTokenizer.from_pretrained(path)
     model = EMDualPoolingClassifier.from_pretrained(path, num_labels=3, pair=True, tokenizer=tok, **EM_VARIANTS["V3"]).cuda()
@@ -44,7 +48,7 @@ from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_speci
 
 EM_CONFIG, EM_WEIGHTS = "dual_pooling_em.json", "dual_pooling_em.safetensors"
 LAYERS = {"emb": 0.0, "last": 1.0}                                          # depth in the encoder; 0.5 is its middle layer
-# heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: see ablation_plan.md, 8.8 and 8.9.
+# heads of the evaluation (--head of eval/run_sinhala_glue.py). V3 is frozen since 2026-12-23: ablation_plan.md, 8.11.
 V3 = dict(rounds=2, one_se=True, honest=True, freeze=True)
 EM_VARIANTS = {
     "V3": V3,                                                               # the full head
