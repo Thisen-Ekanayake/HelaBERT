@@ -43,6 +43,29 @@ class Pooler(nn.Module):
         return self.out(self.drop(torch.tanh(self.dense(h[:, 0]))))
 
 
+class Published(nn.Module):
+    """The dual pooling head as published (the paper's *_co_attn.py): additive attention of [CLS] over all later tokens, a mean gated
+    by the sigmoid of the same scores, a LayerNorm on each, and an MLP; PyTorch's default initialisation, as there."""
+    needs_layers = False
+
+    def __init__(self, H, C, pair, cfg):
+        super().__init__()
+        p = cfg.hidden_dropout_prob
+        self.W_cls, self.W_token = nn.Linear(H, H, bias=False), nn.Linear(H, H, bias=False)
+        self.v = nn.Linear(H, 1, bias=False)
+        self.norm_cls, self.norm_tokens, self.drop = nn.LayerNorm(H), nn.LayerNorm(H), nn.Dropout(p)
+        self.classifier = nn.Sequential(nn.Linear(2 * H, H), nn.GELU(), nn.Dropout(p), nn.Linear(H, C))
+
+    def forward(self, h, ma, mb):
+        pos = torch.arange(h.shape[1], device=h.device)[None]
+        m = (pos >= 1) & (pos <= ((ma | mb) * pos).amax(1, keepdim=True) + 1)          # every real token after [CLS], [SEP] too
+        s = self.v(torch.tanh(self.W_cls(h[:, :1]) + self.W_token(h))).squeeze(-1) / h.shape[-1] ** 0.5
+        a, b = torch.softmax(s.masked_fill(~m, -1e4), -1), torch.sigmoid(s) * m
+        b = b / (b.sum(-1, keepdim=True) + 1e-9)
+        views = [self.norm_cls((a[:, None] @ h)[:, 0]), self.norm_tokens((b[:, None] @ h)[:, 0])]
+        return self.classifier(self.drop(torch.cat(views, -1)))
+
+
 class Scorer(nn.Module):
     """v2.1's attention score s_i = (w + W_q c)^T tanh(W_k h_i + b), pooled by a softmax inside a given mask."""
 
@@ -330,6 +353,7 @@ ALL = ("a", "b", "diff", "prod")
 HEADS = {
     "A": (Old, dict(key="A")), "B": (Old, dict(key="B")), "F": (Old, dict(key="F")), "D": (Old, dict(key="D")),
     "P": (Pooler, {}),
+    "V1": (Published, {}),
     # segment-aware, linear classifier
     "S_mean": (Seg, dict(views=("cls", "mean"))),
     "S_dual": (Seg, dict()),
