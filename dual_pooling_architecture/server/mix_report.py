@@ -8,6 +8,8 @@ two agree while the weights move little). Rules compared, each with its checkpoi
     dev        a from {0, 1/4, 1/2, 3/4, 1} with the best dev score at every step
     loss       a in [0, 1] with the lowest dev loss at every step
     post       the step is the raw model's best one, then a in [0, 1] with the lowest dev loss (a step after training)
+    pdev       as post, but a from {0, 1/4, 1/2, 3/4, 1} with the best dev score
+    pcal       as pdev, but with the lowest calibrated dev loss: min over s > 0, b of the loss of s f + b
     stack      as post, but the dev loss is minimised over w0 f_start + w1 f_step + b with w0, w1 >= 0 (convex), and
                a = w1 / (w0 + w1): the overall scale, which only says how overconfident the logits are, is left out
 Every rule (step and a) is chosen on one half of the dev rows and scored on the other half, both ways round, over 20 random
@@ -57,6 +59,21 @@ def stack(y, f0, f1, reg):
     return w[1] / w.sum() if w.sum() > 0 else 1.0
 
 
+def calibrated(y, z, reg):
+    """min over s >= 0, b of the loss of s z + b."""
+    if reg:
+        r = np.corrcoef(y, z[:, 0])[0, 1]
+        return y.var() * (1 - max(r, 0) ** 2)
+    f = z - z.mean(1, keepdims=True)
+    f, T, C = f / (f.std() + 1e-9), np.eye(z.shape[1])[y], z.shape[1]
+
+    def loss(p):
+        lp = log_softmax(p[0] * f + p[1:], -1)
+        g = (np.exp(lp) - T) / len(y)
+        return -(lp * T).sum() / len(y), np.r_[(g * f).sum(), g.sum(0)]
+    return minimize(loss, np.r_[1., np.zeros(C)], jac=True, method="L-BFGS-B", bounds=[(0, None)] + [(None, None)] * C).fun
+
+
 def spearman(y, z):
     a, b = rankdata(y), rankdata(z)
     return np.corrcoef(a, b)[0, 1]
@@ -101,6 +118,9 @@ def main():
                 Ls = loss[:, :, sel].mean(-1)                                                     # steps, grid
                 i = int(np.argmax(T[one])); res["raw"].append(score(i, one, ev)); res["raw end"].append(score(S - 1, one, ev))
                 j = int(Ls[i].argmin()); res["post"].append(score(i, j, ev))
+                j = max(reversed(coarse), key=lambda j: T[j][i]); res["pdev"].append(score(i, j, ev))
+                j = min(reversed(coarse), key=lambda j: calibrated(y[sel], mix[i, j, sel], reg))
+                res["pcal"].append(score(i, j, ev)); res["a* pcal"].append(GRID[j] / 100)
                 j = int(round(20 * stack(y[sel], L[0][sel], L[i + 1][sel], reg)))
                 res["stack"].append(score(i, j, ev)); res["a* stack"].append(GRID[j] / 100)
                 i = int(np.argmax(T[half])); res["half"].append(score(i, half, ev)); res["half end"].append(score(S - 1, half, ev))
@@ -112,11 +132,11 @@ def main():
                 res["loss end"].append(score(S - 1, js[S - 1], ev)); res["a* end"].append(GRID[js[S - 1]] / 100)
                 res["start"].append(score(0, 0, ev))
         out[(model, task, head)].append({k: 100 * np.mean(v) for k, v in res.items()})
-    cols = ["start", "raw", "half", "dev", "loss", "post", "stack", "a* stack", "raw end", "half end", "loss end", "a* end"]
-    print(f"{'(cross-fitted, x100)':42s}" + "".join(f"{c:>10s}" for c in cols))
+    cols = ["start", "raw", "half", "dev", "loss", "post", "pdev", "pcal", "a* pcal", "stack", "a* stack", "raw end", "half end", "loss end", "a* end"]
+    print(f"{'(cross-fitted, x100)':42s}" + "".join(f"{c:>9s}" for c in cols))
     for (model, task, head), rows in sorted(out.items(), key=lambda x: (x[0][0], x[0][1], x[0][2])):
         print(f"{model.replace('helabert_', '') + ' ' + task + ' ' + head:36s} n={len(rows):<3d}"
-              + "".join(f"{np.mean([r[c] for r in rows]):10.2f}" for c in cols))
+              + "".join(f"{np.mean([r[c] for r in rows]):9.2f}" for c in cols))
 
 
 if __name__ == "__main__":

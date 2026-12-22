@@ -10,8 +10,8 @@ Why v1 / v2.1 did not beat the standard head, and what changes here (measurement
      adds up what each text says alone can tell whether two texts match. Here every segment is pooled separately, and each
      token is compared with its best match in the other segment BEFORE pooling.
 
-Streams X of token vectors, for each segment s (a single text has one segment and only the first stream):
-    h_i                                the encoder's last hidden states
+Streams X of token vectors, for each segment s (a single text has one segment and only the first kind of stream):
+    h_i                                the encoder's states at the depths `tok` (embeddings, middle, last layer)
     r_i = [|x_i - g_i| ; x_i * g_i]    x_i compared with its soft match g_i = sum_j softmax_j(cos(x_i, x_j) / t) x_j in the
                                        other segment; x are the token embeddings ("emb") and the last states ("last")
 Two views of every stream, the two limiting cases of where the evidence for a label can sit:
@@ -38,13 +38,15 @@ from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_speci
 EM_CONFIG, EM_WEIGHTS = "dual_pooling_em.json", "dual_pooling_em.safetensors"
 LAYERS = {"emb": 0.0, "last": 1.0}                                          # depth in the encoder; 0.5 is its middle layer
 # heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: V3's settings follow the dev screen.
+V3 = dict(rounds=2, one_se=True, tok=("emb", 0.5, "last"))
 EM_VARIANTS = {
-    "V3": dict(rounds=2, one_se=True),                                      # the full head
-    "V3mean": dict(em_tok=False, em_rel=False, one_se=True),                # mean views only: what the attention adds
-    "V3rand": dict(rand_q=True, one_se=True),                               # attention in random directions
-    "V3norel": dict(rel=(), rounds=2, one_se=True),                         # no token relations
-    "V3cold": dict(cold=True, rounds=2, one_se=True),                       # classifier from random numbers
-    "V3cls": dict(tok=False, rel=(), one_se=True),                          # the standard head with the closed-form start
+    "V3": V3,                                                               # the full head
+    "V3mean": dict(V3, em_tok=False, em_rel=False),                         # mean views only: what the attention adds
+    "V3rand": dict(V3, rand_q=True, rounds=1),                              # attention in random directions
+    "V3norel": dict(V3, rel=()),                                            # no token relations
+    "V3last": dict(V3, tok=("last",)),                                      # token states of the last layer only
+    "V3cold": dict(V3, cold=True),                                          # classifier from random numbers
+    "V3cls": dict(V3, tok=(), rel=()),                                      # the standard head with the closed-form start
 }
 
 
@@ -129,53 +131,21 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
 
 # ---------------------------------------------------------------- the start and the fine-tuned model in one model
 
-def mixing_weight(y, z0, z1) -> float:
-    """How far to go from the start (scores z0) to the fine-tuned model (z1), from held-out rows: a in [0, 1].
-
-    Weights move so little in fine-tuning that the network is nearly linear in the change: the model at
-    (1 - a) start + a tuned outputs about (1 - a) z0 + a z1. That beats both ends whenever each knows something the other does
-    not and the start is good enough (dual_pooling_v3.md, Proposition 7), which needs a fitted head at the start. w0, w1 >= 0
-    and b minimise the convex log loss of w0 z0 + w1 z1 + b (squared error for one output); a = w1 / (w0 + w1). The scale
-    w0 + w1 is left out: it only says how overconfident the scores are."""
-    z0, z1 = (torch.as_tensor(z).double().reshape(len(y), -1) for z in (z0, z1))
-    reg = z0.shape[1] == 1
-    y = torch.as_tensor(y).double() if reg else torch.as_tensor(y).long()
-    z0, z1 = (z - z.mean(0 if reg else 1, keepdim=True) for z in (z0, z1))
-    s0, s1 = z0.std() + 1e-12, z1.std() + 1e-12
-    Z = torch.stack([z0 / s0, z1 / s1])                                     # both at unit scale
-    if reg:                                                                 # non-negative least squares in two unknowns
-        Z, t = Z[:, :, 0], y - y.mean()
-        w = torch.linalg.solve(Z @ Z.T + 1e-9 * len(y) * torch.eye(2).double(), Z @ t)
-        if (w < 0).any():
-            one = (Z @ t / (Z ** 2).sum(1)).clamp(min=0)
-            i = int((((one[:, None] * Z - t) ** 2).sum(1)).argmin())
-            w = torch.zeros(2).double()
-            w[i] = one[i]
-    else:
-        def fit(on):                                                        # Newton's method on (w of the models in on, b)
-            X = torch.cat([Z[on].permute(1, 2, 0), torch.eye(Z.shape[2]).double().expand(len(y), -1, -1)], 2)   # n, C, p
-            p, T = torch.zeros(X.shape[2]).double(), F.one_hot(y, Z.shape[2]).double()
-            loss = lambda p: -(torch.log_softmax(X @ p, 1) * T).sum()       # noqa: E731
-            for _ in range(50):
-                q = torch.softmax(X @ p, 1)
-                g = torch.einsum("ncp,nc->p", X, q - T)
-                m = torch.einsum("ncp,nc->np", X, q)
-                H = torch.einsum("ncp,nc,ncr->pr", X, q, X) - m.T @ m + 1e-8 * len(y) * torch.eye(len(p)).double()
-                d, k = torch.linalg.solve(H, g), 1.0
-                while loss(p - k * d) > loss(p) - 1e-4 * k * (g @ d) and k > 1e-6:
-                    k /= 2
-                p = p - k * d
-                if (g @ d) < 1e-9 * len(y):
-                    break
-            return p[:len(on)], loss(p).item()
-        w, _ = fit([0, 1])
-        if (w < 0).any():                                                   # the best corner: one of the two models alone
-            alone = [fit([i]) for i in (0, 1)]
-            i = min((0, 1), key=lambda i: alone[i][1] if alone[i][0][0] > 0 else float("inf"))
-            w = torch.zeros(2).double()
-            w[i] = max(alone[i][0][0].item(), 0.0)
-    w = w / torch.stack([s0, s1])
-    return float(w[1] / w.sum()) if w.sum() > 0 else 1.0
+def calibrated_loss(y, z) -> float:
+    """The lowest log loss of a z + b over a >= 0 and one bias per class (for one output: the lowest squared error over a >= 0
+    and b, relative to the variance of y). It ranks score matrices by what they know, not by how confident they are."""
+    z = torch.as_tensor(z).double().reshape(len(y), -1)
+    if z.shape[1] == 1:
+        y, z = torch.as_tensor(y).double(), z[:, 0]
+        c = ((y - y.mean()) * (z - z.mean())).mean() / (y.std(correction=0) * z.std(correction=0)).clamp(min=1e-12)
+        return float(1 - c.clamp(min=0) ** 2)
+    y = torch.as_tensor(y).long()
+    z = z - z.mean(1, keepdim=True)
+    if z.abs().max() > 1e-12:
+        loss, _, _ = _calibrate(z / z.std(), y)
+    else:                                                                   # constant scores: the class shares
+        loss = F.cross_entropy(torch.bincount(y, minlength=z.shape[1]).double().clamp(min=1e-9).log().expand(len(y), -1), y)
+    return float(loss)
 
 
 def interpolate(start, end, a: float):

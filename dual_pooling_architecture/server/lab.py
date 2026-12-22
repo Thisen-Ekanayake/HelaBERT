@@ -37,6 +37,7 @@ from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warm
 from transformers.utils import logging as hf_logging  # noqa: E402
 
 import run_sinhala_glue as R  # noqa: E402
+from dual_pooling_em import calibrated_loss, interpolate  # noqa: E402
 from dual_pooling_head import special_token_ids  # noqa: E402
 from lab_heads import HEADS, build_head  # noqa: E402
 
@@ -220,6 +221,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     scaler = torch.amp.GradScaler("cuda")
     dev_ids, dev_y = [task.ids[i] for i in dv], task.y[dv]
     avg, dev_logits = Averages(net) if getattr(a, "avg", False) else None, []
+    mix = getattr(a, "mix", False)
+    start_state = {k: v.detach().clone() for k, v in net.state_dict().items()} if mix else None
     best, best_step, best_state, curve, step = None, 0, None, [], 0
 
     def evaluate(epoch_end=False):
@@ -231,7 +234,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         curve.append((step, round(v, 5)))
         if best is None or v > best:
             best, best_step = v, step
-            if a.test:
+            if a.test or mix:
                 best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
         if avg and step and (epoch_end or a.avg == "all"):
             avg.evaluate(step, lambda: task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4)))
@@ -286,14 +289,24 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         os.makedirs(folder, exist_ok=True)
         np.savez_compressed(os.path.join(folder, f"{a.model_name}_{name.replace(':', '-')}_{head_name}_{run}_{seed}.npz"), y=dev_y,
                             steps=[s for s, _ in dev_logits], logits=np.stack([z for _, z in dev_logits]).astype(np.float32))
+    def test():
+        out = predict(net, task.test_ids, batcher, a.budget * 4)
+        return {"test": task.score(task.test_y, out), "test_out": out.round(5).tolist()}
     if a.test:
         net.load_state_dict(best_state)
-        out = predict(net, task.test_ids, batcher, a.budget * 4)
-        rec["test"] = task.score(task.test_y, out)
-        rec["test_out"] = out.round(5).tolist()
+        rec.update(test())
+    if mix:                                                                 # as --mix of eval/run_sinhala_glue.py
+        tried = []
+        for w in R.MIX_WEIGHTS:
+            net.load_state_dict(interpolate(start_state, best_state, w))
+            z = predict(net, dev_ids, batcher, a.budget * 4)
+            tried.append({"weight": w, "loss": calibrated_loss(dev_y, z), "dev": round(task.score(dev_y, z), 5)})
+        w = min(tried, key=lambda x: x["loss"])["weight"]
+        net.load_state_dict(interpolate(start_state, best_state, w))
+        rec["mix"] = {"weight": w, "dev": tried, **(test() if a.test else {})}
     if getattr(a, "keep_net", False):                                       # for probes: the final model
         rec["net"] = net
-    del net, opt, best_state
+    del net, opt, best_state, start_state
     torch.cuda.empty_cache()
     return rec
 
@@ -311,6 +324,7 @@ def main():
     ap.add_argument("--start-only", action="store_true", help="score the closed-form start on dev and do not train")
     ap.add_argument("--avg", nargs="?", const="all", choices=["all", "epoch"], help="also score averages of the weights along "
                     "the run (recorded as avg), at every dev evaluation or only at the end of an epoch")
+    ap.add_argument("--mix", action="store_true", help="also score the mixture of the start and the best checkpoint")
     ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
@@ -339,6 +353,8 @@ def main():
                 print(f"{t} {h:12s} run {run} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"
                       + (f" start {100 * rec['curve'][0][1]:.2f}" if a.eval0 else "")
                       + "".join(f" {k} {100 * v['best']:.2f}" for k, v in rec.get("avg", {}).items())
+                      + (f" mix w={rec['mix']['weight']} " + " ".join(f"{100 * x['dev']:.2f}" for x in rec["mix"]["dev"])
+                         if "mix" in rec else "")
                       + f" head {rec['head_params']:,} {rec['min']} min", flush=True)
 
 

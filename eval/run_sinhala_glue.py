@@ -95,7 +95,7 @@ from sinhala_glue.tasks.semantic_textual_similarity.evaluation import pearson_co
 from sinhala_glue.tasks.sentiment_analysis.evaluation import macro_f1, weighted_f1  # noqa: E402
 from sinhala_glue.text_classification.text_classification_model import TextClassificationModel  # noqa: E402
 from sinhala_glue.token_classification.token_classification_model import TokenClassificationModel  # noqa: E402
-from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier, interpolate, mixing_weight  # noqa: E402
+from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier, calibrated_loss, interpolate  # noqa: E402
 from dual_pooling_head import VARIANTS, DualPoolingClassifier, pool_stats  # noqa: E402
 
 HEADS = ["P"] + list(VARIANTS) + list(EM_VARIANTS)
@@ -329,26 +329,26 @@ def set_head(model, a, num_labels, train, labels_list):
     return {"n_head_params": sum(params[n].numel() for n in names), **extra}
 
 
+MIX_WEIGHTS = (1.0, 0.75, 0.5, 0.25, 0.0)
+
+
 def mix_with_start(best, start, dev, labels_list, metric):
-    """--mix: put (1 - w) start + w best checkpoint into `best`; start is the state dict from before training, w is
-    fitted on the dev split (mixing_weight). Returns what to record: w and the dev scores of the start, the best
-    checkpoint and the mixture (the last one is optimistic: w was fitted on the same rows)."""
+    """--mix: put (1 - w) start + w best checkpoint into `best`; start is the state dict from before training. w is the
+    one of MIX_WEIGHTS with the lowest calibrated dev loss (the first of equals, so w = 1, the checkpoint itself, unless a
+    mixture is better). Real mixtures of the weights are tried, so this is valid for every head: with a random start
+    they are bad and w = 1 stays. Returns what to record: w and, per weight, the dev score and calibrated loss."""
     texts = (dev[["text_a", "text_b"]].astype(str).values.tolist() if "text_a" in dev.columns
              else dev["text"].astype(str).tolist())
     gold = [labels_list.index(v) for v in dev["labels"]] if labels_list else dev["labels"].astype(float).tolist()
-
-    def outputs():
-        return np.asarray(best.predict(texts)[1], dtype=np.float64).reshape(len(texts), -1)
-
-    def score(z):
-        return float(macro_f1(gold, z.argmax(1).tolist()) if labels_list else spearman_corr(gold, z[:, 0].tolist()))
-    end = {k: v.detach().cpu().clone() for k, v in best.model.state_dict().items()}
-    z1 = outputs()
-    best.model.load_state_dict(start)
-    z0 = outputs()
-    w = mixing_weight(gold, z0, z1)
+    end, tried = {k: v.detach().cpu().clone() for k, v in best.model.state_dict().items()}, []
+    for w in MIX_WEIGHTS:
+        best.model.load_state_dict(interpolate(start, end, w))
+        z = np.asarray(best.predict(texts)[1], dtype=np.float64).reshape(len(texts), -1)
+        tried.append({"weight": w, "loss": calibrated_loss(gold, z), metric: float(
+            macro_f1(gold, z.argmax(1).tolist()) if labels_list else spearman_corr(gold, z[:, 0].tolist()))})
+    w = min(tried, key=lambda x: x["loss"])["weight"]
     best.model.load_state_dict(interpolate(start, end, w))
-    return {"weight": w, "dev": {metric: {"start": score(z0), "best": score(z1), "mixed": score(outputs())}}}
+    return {"weight": w, "dev": tried}
 
 
 def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_examples=512):
@@ -666,7 +666,7 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
     if "mix" in extra:
         m = extra["mix"]
         print(f"   mixed with the start (weight of the best checkpoint {m['weight']:.2f}): test {metric} "
-              f"{m['test'][metric]:.4f} | dev " + ", ".join(f"{k} {v:.4f}" for k, v in m["dev"][metric].items()), flush=True)
+              f"{m['test'][metric]:.4f} | dev " + ", ".join(f"{x['weight']}: {x[metric]:.4f}" for x in m["dev"]), flush=True)
     if "diagnostics" in extra:
         print("   diagnostics: " + ", ".join(f"{k} {v:.4g}" for k, v in extra["diagnostics"].items()), flush=True)
     with open(os.path.join(out_dir, "test_predictions.json"), "w") as f:
@@ -696,7 +696,7 @@ def main():
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
     ap.add_argument("--mix", action="store_true", help="also test the mixture of the model before training and the best "
-                                                       "checkpoint, its weight fitted on the dev split (recorded as mix)")
+                                                       "checkpoint, its weight chosen on the dev split (recorded as mix)")
     ap.add_argument("--restart-below", metavar="X | const+M",
                     help="restart rule: redo a run whose best dev score (the task's target metric) is below X, or "
                          "(sa, old, nhp) below const+M = the macro F1 that predicting a single class gets on the "
