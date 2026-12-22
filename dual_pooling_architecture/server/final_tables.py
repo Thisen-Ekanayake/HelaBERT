@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The final tables of dual pooling v3 (ablation_plan.md, section 8), written from the result files, so no number is copied by hand.
 
-    python final_tables.py outputs/T1 outputs/T2 outputs/T3 outputs/V3 [--ref head_V3+mix] [--base head_A]
+    python final_tables.py outputs/T1 outputs/T2 outputs/T3 outputs/V3 [--ref head_V3] [--base head_A]
                            [--show head_A head_P head_B head_F] [--models ...] [--tasks ...] [--reps 10000] [--tex FILE]
 
 One row per encoder and task: mean +/- std over the runs of every head in --show and of --ref, the paired difference ref - base with
@@ -20,8 +20,9 @@ from summarize import runs_by_index
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base", "sinbert_small": "SinBERT-small",
           "sinbert_large": "SinBERT-large", "xlm_roberta_base": "XLM-R-base"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
-NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V3": "v3 (no mixing)",
-         "head_V3+mix": "v3"}
+NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V3": "v3",
+         "head_V3cls": "standard + closed-form start", "head_V3cold": "v3, random start", "head_V3mean": "v3, mean views only",
+         "head_V3rand": "v3, random queries", "head_V3norel": "v3, no relations", "head_V3deep": "v3, three depths"}
 
 
 def star(p):
@@ -31,7 +32,7 @@ def star(p):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+")
-    ap.add_argument("--ref", default="head_V3+mix")
+    ap.add_argument("--ref", default="head_V3")
     ap.add_argument("--base", default="head_A")
     ap.add_argument("--show", nargs="*", default=["head_A", "head_P", "head_B", "head_F"])
     ap.add_argument("--models", nargs="*", default=list(MODELS))

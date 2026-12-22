@@ -3,7 +3,7 @@
 units of the start's rms, and the bound of Proposition 1 (the sum of the learning rates over the run). From the head_move and steps
 fields of lab.py's records.
 
-Usage: movement.py v3/*.jsonl [--model helabert_small_new] [--heads A,P,B,F] [--tasks sa,old,nhp,sts]"""
+Usage: movement.py v3/*.jsonl [--model helabert_small_new] [--heads A,P,B,F,V1] [--tasks sa,old,nhp,sts]"""
 import argparse
 import json
 from collections import defaultdict
@@ -17,7 +17,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
     ap.add_argument("--model", default="helabert_small_new")
-    ap.add_argument("--heads", default="A,P,B,F")
+    ap.add_argument("--heads", default="A,P,B,F,V1")
     ap.add_argument("--tasks", default="sa,old,nhp,sts")
     a = ap.parse_args()
     seen, cos, top, bound = set(), defaultdict(list), defaultdict(list), defaultdict(list)
