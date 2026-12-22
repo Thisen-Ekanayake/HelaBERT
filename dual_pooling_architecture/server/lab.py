@@ -205,7 +205,7 @@ class Averages:
 def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     t0 = time.time()
     tr, dv = task.split(run)
-    name, n_train, fixed_steps = task.name, getattr(a, "n", 0), getattr(a, "steps", 0)
+    name, n_train, fixed_steps, head_label = task.name, getattr(a, "n", 0), getattr(a, "steps", 0), head_name
     if n_train:                                                             # nested subsets, the same for every head
         tr = np.random.RandomState(777 * run + 1).permutation(tr)[:n_train]
         name += f":{n_train}"
@@ -222,6 +222,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     total = steps_epoch * epochs
     if fixed_steps:
         name += f"s{fixed_steps}"
+    if getattr(a, "refit", ""):
+        head_label = f"{head_name}+r{a.refit.replace(',', '')}"
     head_lr = LR * getattr(net.head, "lr_mult", 1.0)
     opt = torch.optim.AdamW([{"params": list(net.encoder.parameters()), "lr": LR},
                              {"params": list(net.head.parameters()), "lr": head_lr}], lr=LR, eps=1e-8,
@@ -261,7 +263,9 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
                     "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report()}
         best = None
     net.train()
-    for _ in range(epochs):
+    refits = {int(e) for e in getattr(a, "refit", "").split(",") if e} if getattr(net.head, "warm", False) else set()
+    refitted = []
+    for ep in range(epochs):
         perm = tr[torch.randperm(len(tr), generator=order).numpy()]
         for s in range(steps_epoch):
             idx = perm[s * BATCH:(s + 1) * BATCH]
@@ -283,9 +287,17 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             if step % task.eval_steps == 0:
                 evaluate()
         evaluate(epoch_end=True)                                            # as the harness does
-    rec = {"model": a.model_name, "task": name, "head": head_name, "run": run, "seed": seed, "dev": best,
+        if ep + 1 in refits:                                                # --refit: solve the head again on the features as they are now
+            net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 2)
+            for p in net.head.parameters():
+                opt.state.pop(p, None)
+            before = curve[-1][1]
+            evaluate()
+            refitted.append((ep + 1, before, curve[-1][1]))
+    rec = {"model": a.model_name, "task": name, "head": head_label, "run": run, "seed": seed, "dev": best,
            "step": best_step, "last": curve[-1][1], "curve": curve, "steps": total,
-           "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2)}
+           "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2),
+           **({"refit": refitted} if refitted else {})}
     # how far each head matrix moved from its start: [cosine with the start, largest change of an entry, rms of the start]
     rec["head_move"] = {k: [round(v, 6) for v in (F.cosine_similarity(p.flatten(), start[k].flatten(), dim=0).item(),
                                                   (p - start[k]).abs().max().item(), start[k].square().mean().sqrt().item())]
@@ -388,6 +400,7 @@ def main():
     ap.add_argument("--mix", action="store_true", help="also score the mixture of the start and the best checkpoint")
     ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
+    ap.add_argument("--refit", default="", help="solve heads with a closed-form start again after these epochs, e.g. 1 or 1,2")
     ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     a = ap.parse_args()
@@ -420,13 +433,14 @@ def main():
         a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "")
         for run in runs:
             for h in a.heads.split(","):
-                if (a.model_name, t, h, run, a.seed) in done:
+                if (a.model_name, t, h + (f"+r{a.refit.replace(',', '')}" if a.refit else ""), run, a.seed) in done:
                     continue
                 rec = train_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, a.seed, a)
                 with open(a.out, "a") as f:                                  # one line per run, flushed at once
                     f.write(json.dumps(rec) + "\n")
                 print(f"{t} {h:12s} run {run} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"
                       + (f" start {100 * rec['curve'][0][1]:.2f}" if a.eval0 else "")
+                      + "".join(f" refit after epoch {e}: {100 * b:.2f} -> {100 * c:.2f}" for e, b, c in rec.get("refit", []))
                       + "".join(f" {k} {100 * v['best']:.2f}" for k, v in rec.get("avg", {}).items())
                       + (f" mix w={rec['mix']['weight']} " + " ".join(f"{100 * x['dev']:.2f}" for x in rec["mix"]["dev"])
                          if "mix" in rec else "")
