@@ -6,13 +6,14 @@
     run_queue.py --pending [QUEUE ...] exit 0 if a job is pending, 1 if none (resume.sh uses it); runs nothing
 
 Queue file: one job per line, '#' starts a comment (gen_queue.py writes them):
-    tier  model                task  head  head_lr  runs  max_train  [restart_below]
+    tier  model                task  head  head_lr  runs  max_train  [restart_below  [mix]]
     T1    helabert_small_new   sa    F     -        5     0
     T1    helabert_base        sts   F     -        5     0          0.4
     T3    xlm_roberta_base     nhp   A     -        5     0          const+0.01
+    T4    helabert_base        nhp   V3    -        5     0          const+0.01      mix
 Each job is one call of eval/run_sinhala_glue.py:
     --model repo/eval/models/<model> --task <task> --head <head> [--head-lr <head_lr>] --runs <runs>
-    [--max-train <max_train>] [--restart-below <restart_below>]
+    [--max-train <max_train>] [--restart-below <restart_below>] [--mix]
     --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train>] --resume
 so results land in outputs/<tier>/<head dir>/<model>/<task>/results.json, and the job's output is appended to
 logs/<tier>/<model>_<task>_<head dir>.log. With restart_below (the runner's restart rule) a job is done only once
@@ -80,11 +81,12 @@ def read_jobs(paths):
             fields = line.split("#")[0].split()
             if not fields:
                 continue
-            if len(fields) not in (7, 8):  # skipped, not fatal: a bad line must not stop the whole queue
-                print(f"{path}: not a job line (7 or 8 fields), skipped: {line.strip()}", file=sys.stderr)
+            if len(fields) not in (7, 8, 9) or fields[8:] not in ([], ["-"], ["mix"]):
+                # skipped, not fatal: a bad line must not stop the whole queue
+                print(f"{path}: not a job line (7 to 9 fields), skipped: {line.strip()}", file=sys.stderr)
                 continue
             tier, model, task, head, head_lr, runs, max_train = fields[:7]
-            restart = fields[7] if len(fields) == 8 else "-"
+            restart = fields[7] if len(fields) > 7 else "-"
             head_dir = f"head_{head}" + (f"_hlr{head_lr}" if head_lr != "-" else "") + \
                        (f"_smoke{max_train}" if max_train != "0" else "")
             out = os.path.join(DP, "outputs", tier, head_dir)
@@ -96,6 +98,8 @@ def read_jobs(paths):
                 args += ["--max-train", max_train]
             if restart != "-":
                 args += ["--restart-below", restart]
+            if fields[8:] == ["mix"]:
+                args += ["--mix"]
             jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args,
                          "restart_below": None if restart == "-" else restart,  # a number, or const+M
                          "results": os.path.join(out, model, task, "results.json"),
