@@ -1,0 +1,25 @@
+#!/bin/bash
+# Every table of dual pooling v3 (ablation_plan.md, section 8), written from the result files into results_v3/.
+#   bash results_v3.sh [RESAMPLES]        on the server, in its main folder; unfinished comparisons are left out or show fewer runs
+cd "$(dirname "$0")" || exit 1
+source env.sh
+R=${1:-10000}; O=results_v3; mkdir -p $O
+ALL="outputs/M outputs/V3 outputs/T1 outputs/T2 outputs/T3"
+HELA="helabert_small_new helabert_base"; OTHER="sinbert_small xlm_roberta_base sinbert_large"
+run() { local out=$1; shift; nice python "$@" > "$O/$out" 2> "$O/$out.err" && rm "$O/$out.err"; }          # an .err file stays only if it failed
+run main.md final_tables.py $ALL --models $HELA --show head_A head_P --reps "$R" --tex $O/main.tex &
+run heads.md final_tables.py $ALL --models $HELA --first 5 --show head_A head_P head_B head_F head_A_hlr1e-3 head_P_hlr1e-3 --reps "$R" --tex $O/heads.tex &
+run claims.md claims.py $ALL --reps "$R" &
+run ablations.md final_tables.py $ALL --models $HELA --first 5 --base head_V3cls --reps "$R" --tex $O/ablations.tex \
+    --show head_V3cls head_V3cold head_V3mean head_V3rand head_V3norel head_V3deep head_V3seen head_V3train &
+wait
+run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head_A head_F --reps "$R" --tex $O/encoders.tex &
+run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R" &
+for n in 250 1000; do
+    run lc_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_A_n$n --show head_A_n$n head_P_n$n head_P_hlr1e-3_n$n --reps "$R" --tex $O/lc_$n.tex &
+done
+export PYTHONPATH=.
+run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex &
+run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl &
+wait
+ls -l $O
