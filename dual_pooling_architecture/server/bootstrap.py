@@ -229,6 +229,16 @@ def compare(a):
     return rows
 
 
+def pooled(rows):
+    """The mean difference over several rows of compare() with a.shared, tested once (ablation_plan.md 8.5): a paired t over the run
+    indices all rows have, each run averaged over the rows, and a bootstrap over the test rows that the encoders share."""
+    runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rows)))
+    m, lo, hi, p_t = t_test([float(np.mean([r["d_runs"][i] for r in rows])) for i in runs])
+    boot, obs = np.mean([r["d_boot"] for r in rows], axis=0), float(np.mean([r["mean"] for r in rows]))
+    return {"mean": obs, "cells": len(rows), "runs": len(runs), "t_mean": m, "t_lo": lo, "t_hi": hi, "p_t": p_t,
+            "b_lo": float(np.percentile(boot, 2.5)), "b_hi": float(np.percentile(boot, 97.5)), "p_b": boot_p(boot, obs)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folders", nargs="+")

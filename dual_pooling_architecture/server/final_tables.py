@@ -82,13 +82,11 @@ def main():
     def pooled(other):
         for label, some in (("all rows", cells), ("without STS", [c for c in cells if c[1] != "sts"])):
             rs = [by[c + (other,)] for c in some if c + (other,) in by]
-            runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rs))) if rs else []
-            if len(runs) > 1:
-                m, lo, hi, p_t = bootstrap.t_test([float(np.mean([r["d_runs"][i] for r in rs])) for i in runs])
-                db, obs = np.mean([r["d_boot"] for r in rs], axis=0), float(np.mean([r["mean"] for r in rs]))
-                print(f"Pooled, {label} ({len(rs)}): {obs:+.2f}; over {len(runs)} run indices {m:+.2f} [{lo:+.2f}, {hi:+.2f}], p (t) "
-                      f"{bootstrap.fmt_p(p_t)}; test rows [{np.percentile(db, 2.5):+.2f}, {np.percentile(db, 97.5):+.2f}], p (boot) "
-                      f"{bootstrap.fmt_p(bootstrap.boot_p(db, obs))}")
+            if rs and min(r["runs"] for r in rs) > 1:
+                x = bootstrap.pooled(rs)
+                print(f"Pooled, {label} ({len(rs)}): {x['mean']:+.2f}; over {x['runs']} run indices {x['t_mean']:+.2f} [{x['t_lo']:+.2f}, "
+                      f"{x['t_hi']:+.2f}], p (t) {bootstrap.fmt_p(x['p_t'])}; test rows [{x['b_lo']:+.2f}, {x['b_hi']:+.2f}], p (boot) "
+                      f"{bootstrap.fmt_p(x['p_b'])}")
     print()
     pooled(a.base)
     d = [by[c + (a.base,)]["mean"] for c in cells]
