@@ -153,16 +153,8 @@ def fmt_p(p):
     return "-" if math.isnan(p) else (f"{p:.4f}" if p >= 1e-4 else f"{p:.1e}")
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("folders", nargs="+")
-    ap.add_argument("--ref", default="head_F")
-    ap.add_argument("--vs", nargs="*", default=None, help="head dirs to compare with --ref (default: all others)")
-    ap.add_argument("--reps", type=int, default=10000)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--chunk", type=int, default=250, help="resamples per block (memory: chunk x test size)")
-    a = ap.parse_args()
-
+def compare(a):
+    """One dict per (model, task, other head) for the options of main(): folders, ref, vs, reps, seed, chunk, tasks, models."""
     sys.path.insert(0, RUNNER_DIR)
     import run_sinhala_glue as rsg  # the runner's loaders and the harness's metric functions
     loaders = {"sa": rsg.data_sa, "old": rsg.data_old, "nhp": rsg.data_nhp, "sts": rsg.data_sts}
@@ -172,7 +164,7 @@ def main():
     rows = []  # one per (model, task, other)
     for (model, task) in sorted(res):
         heads = res[(model, task)]
-        if a.ref not in heads:
+        if a.ref not in heads or (a.models and model not in a.models) or (a.tasks and task not in a.tasks):
             continue
         others = [h for h in sorted(heads) if h != a.ref and (a.vs is None or h in a.vs)]
         if not others or task not in loaders:
@@ -233,6 +225,8 @@ def main():
             d_boot = np.mean(d_boot_runs, axis=0)
             p_runs = [boot_p(db, do) for db, do in zip(d_boot_runs, d_obs)]
             rows.append({"model": model, "task": task, "metric": metric, "n": n, "other": h, "runs": len(common),
+                         "ref_mean": float(np.mean([obs[(a.ref, i)] for i in common])),
+                         "other_mean": float(np.mean([obs[(h, i)] for i in common])),
                          "mean": mean, "t_lo": lo, "t_hi": hi, "p_t": p_t,
                          "b_lo": float(np.percentile(d_boot, 2.5)), "b_hi": float(np.percentile(d_boot, 97.5)),
                          "p_b": boot_p(d_boot, mean),
@@ -246,6 +240,21 @@ def main():
         for idx in fam.values():
             for i, p in zip(idx, holm([rows[i][key] for i in idx])):
                 rows[i][key + "_holm"] = p
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("folders", nargs="+")
+    ap.add_argument("--ref", default="head_F")
+    ap.add_argument("--vs", nargs="*", default=None, help="head dirs to compare with --ref (default: all others)")
+    ap.add_argument("--models", nargs="*", help="only these models (the Holm families then cover them alone)")
+    ap.add_argument("--tasks", nargs="*", help="only these tasks (likewise)")
+    ap.add_argument("--reps", type=int, default=10000)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--chunk", type=int, default=250, help="resamples per block (memory: chunk x test size)")
+    a = ap.parse_args()
+    rows = compare(a)
 
     print(f"Paired bootstrap, {a.reps} test resamples (seed {a.seed}); ref {a.ref}; folders {' '.join(a.folders)}."
           f"\nHolm families: one comparison over the {len({(r['model'], r['task']) for r in rows})} model x task "
