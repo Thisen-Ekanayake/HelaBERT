@@ -265,8 +265,6 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
                     "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report()}
         best = None
     net.train()
-    pos = np.full(len(task.ids), -1)                                        # place of a row in the list the start was fitted on
-    pos[tr] = np.arange(len(tr))
     refits = {int(e) for e in getattr(a, "refit", "").split(",") if e} if getattr(net.head, "warm", False) else set()
     refitted = []
     for ep in range(epochs):
@@ -275,8 +273,6 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             idx = perm[s * BATCH:(s + 1) * BATCH]
             for g in groups([len(task.ids[i]) for i in idx], a.budget):
                 y = torch.tensor(task.y[idx[g]], device="cuda")
-                if getattr(net.head, "loo_train", False):
-                    net.head.rows = torch.tensor(pos[idx[g]], device="cuda")
                 with torch.autocast("cuda", dtype=torch.float16):
                     z = net(*batcher([task.ids[i] for i in idx[g]]))
                     loss = loss_of(z, y, task, len(idx))

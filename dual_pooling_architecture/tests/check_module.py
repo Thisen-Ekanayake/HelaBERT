@@ -19,7 +19,8 @@ for task, head in [(t, "V3") for t in ("sts", "old", "nhp")] + [("sts", h) for h
     m.eval(); z = m(e["input_ids"], e["attention_mask"]).logits
     one = torch.cat([m(torch.tensor([ids[128 + i]]), torch.ones(1, len(ids[128 + i]), dtype=torch.long)).logits for i in range(16)])
     m.train(); out = m(e["input_ids"], e["attention_mask"], labels=yb); out.loss.backward()
-    dead = [n for n, p in m.named_parameters() if p.grad is None]; bad = [n for n, p in m.named_parameters() if p.grad is not None and not torch.isfinite(p.grad).all()]
+    frozen = EM_VARIANTS[head].get("freeze"); assert all(p.requires_grad != bool(frozen) for p in m.head.parameters())
+    dead = [n for n, p in m.named_parameters() if p.grad is None and not (frozen and n.startswith("head."))]; bad = [n for n, p in m.named_parameters() if p.grad is not None and not torch.isfinite(p.grad).all()]
     with tempfile.TemporaryDirectory() as d:
         m.save_pretrained(d); r = EMDualPoolingClassifier.from_pretrained(d).eval(); same = (r(e["input_ids"], e["attention_mask"]).logits - z).abs().max().item(); files = sorted(os.listdir(d)); assert r.head_kwargs == m.head_kwargs
     assert not dead and not bad and same == 0 and (one - z).abs().max() < 1e-4 and torch.isfinite(z).all(), (task, head)

@@ -398,12 +398,10 @@ HEADS = {
     "EM2": (EM, dict(rounds=2)),
     "EM2s": (EM, dict(rounds=2, one_se=True)),
     "EM2h": (EM, dict(rounds=2, one_se=True, honest=True)),         # queries without the row's own label
-    # the head is solved and not trained; h: honest queries; L: every train row meets the head fitted without it
+    # the head is solved and not trained; h: honest queries. (ZL, ZmL, every train row against the head fitted without it: 6cdeb41)
     "Z": (EM, dict(rounds=2, one_se=True, freeze=True)),
     "Zh": (EM, dict(rounds=2, one_se=True, freeze=True, honest=True)),
-    "ZL": (EM, dict(rounds=2, one_se=True, freeze=True, honest=True, loo_train=True)),
     "Zm": (EM, dict(one_se=True, freeze=True, em_tok=False, em_rel=False)),                         # mean views only
-    "ZmL": (EM, dict(one_se=True, freeze=True, em_tok=False, em_rel=False, honest=True, loo_train=True)),
     # EM2s with token streams at more depths (0 = embeddings, 1 = last layer)
     "L_mid": (EM, dict(rounds=2, one_se=True, tok=(0.5, "last"))),
     "L_emb": (EM, dict(rounds=2, one_se=True, tok=("emb", "last"))),
@@ -417,7 +415,7 @@ HEADS = {
     "EM_none_s": (EM, dict(em_tok=False, em_rel=False, one_se=True)),
     "EM3_loo": (EM, dict(rounds=3, sharp="loo")),
     "EM_cold": (EM, dict(cold=True)),                   # control: closed-form attention, random classifier
-    **{k: (EM, v) for k, v in EM_VARIANTS.items()},     # V3 (= EM2s) and its ablations, as in the final module
+    **{k: (EM, v) for k, v in EM_VARIANTS.items()},     # V3 (= Zh) and its ablations, as in the final module
 }
 
 

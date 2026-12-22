@@ -44,16 +44,18 @@ from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_speci
 
 EM_CONFIG, EM_WEIGHTS = "dual_pooling_em.json", "dual_pooling_em.safetensors"
 LAYERS = {"emb": 0.0, "last": 1.0}                                          # depth in the encoder; 0.5 is its middle layer
-# heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: the check on helabert_base is running.
-V3 = dict(rounds=2, one_se=True)
+# heads of the evaluation (--head of eval/run_sinhala_glue.py). NOT FROZEN YET: see ablation_plan.md, 8.8 and 8.9.
+V3 = dict(rounds=2, one_se=True, honest=True, freeze=True)
 EM_VARIANTS = {
     "V3": V3,                                                               # the full head
     "V3mean": dict(V3, em_tok=False, em_rel=False),                         # mean views only: what the attention adds
     "V3rand": dict(V3, rand_q=True, rounds=1),                              # attention in random directions
     "V3norel": dict(V3, rel=()),                                            # no token relations
     "V3deep": dict(V3, tok=("emb", 0.5, "last")),                           # token states of embeddings, middle and last layer
-    "V3cold": dict(V3, cold=True),                                          # classifier from random numbers
-    "V3cls": dict(one_se=True, tok=(), rel=()),                             # the standard head with the closed-form start
+    "V3cls": dict(V3, tok=(), rel=()),                                      # the standard head with the closed-form start, frozen
+    "V3seen": dict(V3, honest=False),                                       # queries that have seen the row's own label
+    "V3train": dict(V3, freeze=False),                                      # the fitted head is trained like any other
+    "V3cold": dict(V3, rand_q=True, cold=True, rounds=1, freeze=False),     # the architecture alone: random start, trained
 }
 
 
@@ -199,12 +201,12 @@ class EMDualPoolingHead(nn.Module):
     def __init__(self, hidden_size: int, num_labels: int, pair: bool, dropout: float = 0.1,
                  tok=True, rel: Sequence = ("emb", "last"), t: float = 0.05, sharp=1.0, rounds: int = 1,
                  em_tok: bool = True, em_rel: bool = True, cls: bool = True, rand_q: bool = False, cold: bool = False,
-                 one_se: bool = False, honest: bool = False, freeze: bool = False, loo_train: bool = False):
+                 one_se: bool = False, honest: bool = False, freeze: bool = False):
         super().__init__()
-        self.freeze, self.loo_train, self.rows, self.left_out = freeze, loo_train, None, None
         H, C = hidden_size, num_labels
         self.C, self.K, self.t, self.sharp, self.rounds, self.info = C, max(C, 2), t, sharp, rounds, {}
-        self.pair, self.cls, self.rand_q, self.cold, self.one_se, self.honest = pair, cls, rand_q, cold, one_se, honest
+        self.pair, self.cls, self.rand_q, self.cold, self.one_se = pair, cls, rand_q, cold, one_se
+        self.honest, self.freeze = honest and not rand_q, freeze
         self.tok, self.rel = ([LAYERS.get(d, d) for d in x] for x in          # depths of the token and relation streams
                               (("last",) * tok if isinstance(tok, bool) else tok, rel if pair else ()))
         self.needs_layers = any(d != 1.0 for d in self.tok + self.rel)
@@ -249,14 +251,8 @@ class EMDualPoolingHead(nn.Module):
 
     def forward(self, hidden, ma, mb):
         with torch.autocast("cuda", enabled=False):                         # fp32: a mean can be large next to its sd
-            if self.rows is None or not self.training:
-                return self.out(self.drop((self.features(hidden, ma, mb) - self.mu) / self.sd))
-            # loo_train: every train row meets the head that was fitted without it
-            own, E, G, a_n = self.left_out
-            r = self.rows
-            f = self.features(hidden, ma, mb, own={j: (e[r], ratio[r], g[r]) for j, (e, ratio, g) in own.items()})
-            f = self.drop((f - self.mu) / self.sd)
-            return self.out(f) - E[r] * ((G[r] * f).sum(-1, keepdim=True) + a_n)
+            f = (self.features(hidden, ma, mb) - self.mu) / self.sd
+        return self.out(self.drop(f))
 
     @staticmethod
     def unit(q, cov, E=None, G=None):
@@ -274,7 +270,7 @@ class EMDualPoolingHead(nn.Module):
     def fit_start(self, batches: Callable[[], Iterable], y: torch.Tensor):
         """The closed-form start. batches() goes over the train rows once and yields (hidden, mask_a, mask_b, row
         indices), with the encoder in eval mode; y holds all labels, on the head's device."""
-        dev, honest = self.mu.device, self.honest and not self.rand_q
+        dev, honest = self.mu.device, self.honest
 
         def passes(fn, D):
             X = torch.empty(len(y), D, device=dev)
@@ -332,12 +328,10 @@ class EMDualPoolingHead(nn.Module):
                     j: (k * e[rows], ratio[rows], g[rows]) for j, (e, ratio, g) in own.items()}), len(self.mu))
                 mu, sd = standardise(X.double())
                 X.sub_(mu.float()).div_(sd.float())
-                W, b, info, *down = ridge_loo(X, y, self.C, one_se=self.one_se, downdate=honest and (self.loo_train or r + 1 < rounds))
+                W, b, info, *down = ridge_loo(X, y, self.C, one_se=self.one_se, downdate=honest and r + 1 < rounds)
                 self.info[f"loo_round{r + 1}_sharp{k}"] = info["loo_loss"]
                 if best is None or info["loo_loss"] < best[0]:
                     best = (info["loo_loss"], k, mu, sd, W, b, dict(info, round=r + 1), unit, *down)
-                    if self.loo_train:
-                        self.left_out = ({j: (k * e, ratio, g) for j, (e, ratio, g) in (own or {}).items()}, *down[0], info["slope"] / len(y))
         _, k, mu, sd, W, b, info, unit, *_ = best
         self.mu.copy_(mu)
         self.sd.copy_(sd)
@@ -346,7 +340,7 @@ class EMDualPoolingHead(nn.Module):
         if not self.cold:                                                   # cold (control): only the queries start fitted
             self.out.weight.copy_(W)
             self.out.bias.copy_(b)
-        for p in self.parameters():
+        for p in self.parameters():                                         # freeze: from here on only the encoder is trained
             p.requires_grad_(not self.freeze)
         self.info.update(info, sharp=k)
         if dev.type == "cuda":

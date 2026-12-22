@@ -1,5 +1,5 @@
-"""Queries fitted without the row's own label (honest=True). (1) The downdate of ridge_loo against refits without row i; (2) the token
-scores against a query rebuilt from such a refit; (3) labels that have nothing to do with the texts: the leave-one-out loss has to be
+"""Queries fitted without the row's own label (honest=True). (1) The downdate of ridge_loo against refits without row i; (2) the attention
+features of a row against those of a query refitted without it; (3) labels that have nothing to do with the texts: the leave-one-out loss has to be
 the loss on new texts, not lower; (4) real evidence in one token: what honest queries cost or gain."""
 import os, sys, types
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -38,9 +38,18 @@ for signal, n in ((0.0, 300), (0.0, 1500), (4.0, 300), (4.0, 1500)):
             r[h].append((head.info["loo_loss"], F.cross_entropy(z, yt).item(), (z.argmax(1) == yt).float().mean().item(), head.info["leverage"]))
     for h, v in r.items():
         a = torch.tensor(v).mean(0); print(f"signal {signal} n {n:4d} {'honest' if h else 'as now':7s}: leave-one-out loss {a[0]:.3f}, loss on new texts {a[1]:.3f}, accuracy on new texts {a[2]:.3f}, leverage {a[3]:.2f}")
-# (5) loo_train: in training mode a train row gets the logits of the leave-one-out scores (dropout 0), so their loss is the loo loss
-for C, kw in ((2, {}), (2, dict(em_tok=False)), (1, {})):
-    X, m, y = texts(400, 3.0); y = y if C > 1 else y.float() + .1 * torch.randn(400, generator=g)
-    head = fit(X, m, y, C, rounds=2, one_se=True, honest=True, loo_train=True, freeze=True, **kw).train(); loss = lambda z: (F.cross_entropy(z, y) if C > 1 else F.mse_loss(z[:, 0], y)).item()
-    head.rows = torch.arange(400); a = loss(head(X, m, torch.zeros_like(m))); head.eval(); b = loss(head(X, m, torch.zeros_like(m)))
-    print(f"C {C} {kw}: loss of the train rows without their own label {a:.4f}, leave-one-out loss {head.info['loo_loss']:.4f}, usual train loss {b:.4f}; frozen {not any(p.requires_grad for p in head.parameters())}")
+# (2) what fit_start does for row i, against doing the whole E-step again without row i's label: the attention features of row i
+for C in (3, 1):
+    X, m, _ = texts(200, 0.0); y = torch.randint(0, 3, (200,), generator=g) if C > 1 else torch.randn(200, generator=g); K = max(C, 2)
+    T = (F.one_hot(y, C) if C > 1 else y[:, None]).double(); means = X[:, 1:].mean(1); Z = torch.cat([X[:, 0], means], 1); v = (X[:, 1:] - means[:, None]).flatten(0, 1)
+    cov = (v.T @ v, len(v)); W, _, info, (E, G) = ridge_loo(Z, y, C, downdate=True); two = lambda M, d: torch.cat([M, -M], d) if C == 1 else M - M.mean(d, keepdim=True)
+    q, own = EMDualPoolingHead.unit(two(W, 0)[:, H:], cov, two(E, 1), G[:, H:][:, None]); head = EMDualPoolingHead(H, C, False, dropout=0.0); head.query["0"].data = q; err, change = 0, 0
+    for i in range(0, 200, 23):
+        k = torch.arange(200) != i; Q = Z[k].double() / Z.double().std(0); c = Q.mean(0)
+        w = torch.linalg.solve((Q - c).T @ (Q - c) + info["lam"] * torch.eye(2 * H).double(), (Q - c).T @ (T[k] - T[k].mean(0))).T / Z.double().std(0)
+        q_i, _ = EMDualPoolingHead.unit(two(w, 0)[:, H:].float(), cov); x, mi = X[i:i + 1], m[i:i + 1]; no = torch.zeros_like(mi)
+        a = head.features(x, mi, no, own={"0": tuple(o[i:i + 1] for o in own)}); plain = head.features(x, mi, no); head.query["0"].data = q_i; b = head.features(x, mi, no); head.query["0"].data = q
+        err, change = max(err, (a - b).abs().max().item()), max(change, (plain - b).abs().max().item())
+    print(f"C {C}: attention features of a row, downdate against a query refitted without it: largest difference {err:.1e} (ordinary query: {change:.2f})")
+# (5) frozen: after the fit no parameter of the head is trained
+head = fit(*texts(300, 3.0), 2, rounds=2, one_se=True, honest=True, freeze=True); print("frozen:", not any(p.requires_grad for p in head.parameters()))
