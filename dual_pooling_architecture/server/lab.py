@@ -162,6 +162,36 @@ def loss_of(z, y, task, n):
     return (main + (aux(y, task) if callable(aux) else aux)) / n
 
 
+class Averages:
+    """Averages of the weights along the run, scored on dev beside the raw model (--avg).
+    uni: uniform over the start and all iterates. poly3: weight ~ t^3, so the early iterates are forgotten (Shamir and Zhang
+    2013). half: the mean of the start and the current iterate."""
+
+    def __init__(self, net):
+        self.p, self.t = [p for p in net.parameters()], 0
+        self.start = [p.detach().clone() for p in self.p]
+        self.uni, self.poly3 = ([x.clone() for x in self.start] for _ in range(2))
+        self.curves = {"uni": [], "poly3": [], "half": []}
+
+    @torch.no_grad()
+    def update(self):
+        self.t += 1
+        torch._foreach_lerp_(self.uni, self.p, 1 / (self.t + 1))
+        torch._foreach_lerp_(self.poly3, self.p, 4 / (self.t + 3))
+
+    @torch.no_grad()
+    def evaluate(self, step, score):
+        raw = [p.detach().clone() for p in self.p]
+        for name, curve in self.curves.items():
+            torch._foreach_copy_(self.p, torch._foreach_lerp(self.start, raw, 0.5) if name == "half" else getattr(self, name))
+            curve.append((step, round(score(), 5)))
+        torch._foreach_copy_(self.p, raw)
+
+    def report(self):
+        return {k: {"best": max(v for _, v in c), "step": max(c, key=lambda x: x[1])[0], "last": c[-1][1], "curve": c}
+                for k, c in self.curves.items()}
+
+
 def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     t0 = time.time()
     tr, dv = task.split(run)
@@ -189,9 +219,10 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     sched = get_linear_schedule_with_warmup(opt, math.ceil(total * WARMUP), total)
     scaler = torch.amp.GradScaler("cuda")
     dev_ids, dev_y = [task.ids[i] for i in dv], task.y[dv]
+    avg = Averages(net) if getattr(a, "avg", False) else None
     best, best_step, best_state, curve, step = None, 0, None, [], 0
 
-    def evaluate():
+    def evaluate(epoch_end=False):
         nonlocal best, best_step, best_state
         v = task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4))
         curve.append((step, round(v, 5)))
@@ -199,6 +230,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             best, best_step = v, step
             if a.test:
                 best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
+        if avg and step and (epoch_end or a.avg == "all"):
+            avg.evaluate(step, lambda: task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4)))
         net.train()
 
     if a.eval0 or a.start_only:
@@ -228,11 +261,13 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             scaler.step(opt)
             scaler.update()
             sched.step()
+            if avg:
+                avg.update()
             opt.zero_grad(set_to_none=True)
             step += 1
             if step % task.eval_steps == 0:
                 evaluate()
-        evaluate()                                                          # epoch end, as the harness does
+        evaluate(epoch_end=True)                                            # as the harness does
     rec = {"model": a.model_name, "task": name, "head": head_name, "run": run, "seed": seed, "dev": best,
            "step": best_step, "last": curve[-1][1], "curve": curve, "steps": total,
            "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2)}
@@ -242,6 +277,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
                         for k, p in net.head.named_parameters() if k in start}
     if hasattr(net.head, "report"):
         rec["head_info"] = net.head.report()
+    if avg:
+        rec["avg"] = avg.report()
     if a.test:
         net.load_state_dict(best_state)
         out = predict(net, task.test_ids, batcher, a.budget * 4)
@@ -265,6 +302,8 @@ def main():
     ap.add_argument("--budget", type=int, default=8192, help="padded tokens per training group")
     ap.add_argument("--eval0", action="store_true", help="also score dev before training (recorded in the curve)")
     ap.add_argument("--start-only", action="store_true", help="score the closed-form start on dev and do not train")
+    ap.add_argument("--avg", nargs="?", const="all", choices=["all", "epoch"], help="also score averages of the weights along "
+                    "the run (recorded as avg), at every dev evaluation or only at the end of an epoch")
     ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
@@ -292,6 +331,7 @@ def main():
                     f.write(json.dumps(rec) + "\n")
                 print(f"{t} {h:12s} run {run} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"
                       + (f" start {100 * rec['curve'][0][1]:.2f}" if a.eval0 else "")
+                      + "".join(f" {k} {100 * v['best']:.2f}" for k, v in rec.get("avg", {}).items())
                       + f" head {rec['head_params']:,} {rec['min']} min", flush=True)
 
 
