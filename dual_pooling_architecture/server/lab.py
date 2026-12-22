@@ -10,6 +10,12 @@ each epoch end, score = the best dev value of the task metric. What differs, non
   - the encoder is read from disk once per process, and nothing is saved except one JSON line per run.
   - the test set is not touched unless --test is given (for the final, pre-registered comparison only).
 
+--paper runs the protocol of the paper instead, for its four tasks (category, source, style, sentiment): the settings of its Table 4,
+batches of 16, weight decay 0.01 (not on biases and norms), 6% warmup, and five seeds, each with its own stratified 80/20
+train/test split of all rows. The model after the last epoch is scored; nothing is selected. The test score after every epoch is
+recorded too, because the paper reports the best epoch and the best of its seeds by test score. --paper dry does the same inside
+the training file only, to try things out without touching a test row.
+
 Usage: python lab.py --model eval/models/helabert_small_new --tasks sa,old --heads A,P --runs 0-4 --out v3/lab.jsonl
 Runs already in --out (same model, task, head, run, seed) are skipped, so a killed job can simply be started again.
 """
@@ -58,6 +64,9 @@ def paper_task(name):
 DATA = {"sa": R.data_sa, "nhp": R.data_nhp, "sts": R.data_sts, "old": R.data_old,
         **{k: (lambda k=k: paper_task(k)) for k in PAPER}}
 LR, WD, WARMUP, EPOCHS, BATCH, CLIP = 2e-5, 1e-8, 0.06, 5, 32, 1.0
+PAPER_SEEDS, PAPER_HP = (42, 123, 456, 789, 1024), {  # Table 4: learning rate, epochs (base takes the place of the paper's large)
+    "helabert_small_new": {"category": (1e-5, 10), "source": (5e-5, 3), "sentiment": (3e-5, 6), "style": (1e-5, 3)},
+    "helabert_base": {"category": (3e-5, 3), "source": (5e-5, 3), "sentiment": (5e-6, 10), "style": (1e-5, 3)}}
 
 
 def seed_all(s):
@@ -315,6 +324,54 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     return rec
 
 
+def paper_run(encoder0, H, tok, task, head_name, run, a):
+    """One run of --paper (see the module docstring)."""
+    t0, seed, (lr, epochs), batch = time.time(), PAPER_SEEDS[run], PAPER_HP[a.model_name][task.name], 16
+    ids, y = task.ids, task.y
+    if a.paper != "dry":
+        ids, y = ids + task.test_ids, np.concatenate([y, task.test_y])
+    tr, te = train_test_split(np.arange(len(y)), test_size=0.2, random_state=seed, stratify=y)
+    seed_all(seed)
+    net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
+    batcher, te_ids, curve = Batcher(tok), [ids[i] for i in te], []
+    if getattr(net.head, "warm", False):                                    # closed-form start: train part only
+        net.head.warm_start(net, [ids[i] for i in tr], y[tr], batcher, task, a.budget * 2)
+        curve.append((0, round(task.score(y[te], predict(net, te_ids, batcher, a.budget * 4)), 5)))
+    seed_all(seed)
+    order, steps_epoch = torch.Generator().manual_seed(seed), math.ceil(len(tr) / batch)
+    total, step = steps_epoch * epochs, 0
+    plain = {n for n, m in net.named_modules() if isinstance(m, torch.nn.LayerNorm)}
+    no_decay = lambda n: n.endswith("bias") or n.rpartition(".")[0] in plain                                     # noqa: E731
+    opt = torch.optim.AdamW([{"params": [p for n, p in net.named_parameters() if no_decay(n) == flat], "weight_decay": wd}
+                             for flat, wd in ((False, 0.01), (True, 0.0))], lr=lr, eps=1e-8, fused=True)
+    sched, scaler = get_linear_schedule_with_warmup(opt, math.ceil(total * WARMUP), total), torch.amp.GradScaler("cuda")
+    for _ in range(epochs):
+        net.train()
+        perm = tr[torch.randperm(len(tr), generator=order).numpy()]
+        for s in range(steps_epoch):
+            idx = perm[s * batch:(s + 1) * batch]
+            for g in groups([len(ids[i]) for i in idx], a.budget):
+                with torch.autocast("cuda", dtype=torch.float16):
+                    loss = loss_of(net(*batcher([ids[i] for i in idx[g]])), torch.tensor(y[idx[g]], device="cuda"), task, len(idx))
+                scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(net.parameters(), CLIP)
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            step += 1
+        out = predict(net, te_ids, batcher, a.budget * 4)
+        curve.append((step, round(task.score(y[te], out), 5)))
+    rec = {"model": a.model_name, "task": f"{task.name}:paper" + ("-dry" if a.paper == "dry" else ""), "head": head_name, "run": run,
+           "seed": seed, "last": curve[-1][1], "curve": curve, "steps": total, "lr": lr, "epochs": epochs, "n_train": len(tr),
+           "n_test": len(te), "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2),
+           "head_info": net.head.report() if hasattr(net.head, "report") else {}, "pred": out.argmax(1).tolist(), "gold": y[te].tolist()}
+    del net, opt
+    torch.cuda.empty_cache()
+    return rec
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
@@ -331,6 +388,7 @@ def main():
     ap.add_argument("--mix", action="store_true", help="also score the mixture of the start and the best checkpoint")
     ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
+    ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
@@ -344,6 +402,19 @@ def main():
     if os.path.isfile(a.out):
         with open(a.out) as f:
             done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")) for r in map(json.loads, f)}
+    if a.paper:
+        for t in a.tasks.split(","):
+            task, name = Task(t, tok, a.paper == "test"), f"{t}:paper" + ("-dry" if a.paper == "dry" else "")
+            for run in runs:
+                for h in a.heads.split(","):
+                    if (a.model_name, name, h, run, PAPER_SEEDS[run]) in done:
+                        continue
+                    rec = paper_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, a)
+                    with open(a.out, "a") as f:
+                        f.write(json.dumps(rec) + "\n")
+                    print(f"{name} {h:12s} run {run} last {100 * rec['last']:.2f} epochs " + " ".join(f"{100 * v:.2f}" for _, v in rec["curve"])
+                          + f" head {rec['head_params']:,} n {rec['n_train']}/{rec['n_test']} {rec['min']} min", flush=True)
+        return
     for t, n in ((t, int(n)) for t in a.tasks.split(",") for n in a.n_train.split(",")):
         task = Task(t, tok, a.test)
         a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "")
