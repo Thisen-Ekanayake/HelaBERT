@@ -165,6 +165,10 @@ def loss_of(z, y, task, n):
 def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     t0 = time.time()
     tr, dv = task.split(run)
+    name, n_train, fixed_steps = task.name, getattr(a, "n", 0), getattr(a, "steps", 0)
+    if n_train:                                                             # nested subsets, the same for every head
+        tr = np.random.RandomState(777 * run + 1).permutation(tr)[:n_train]
+        name += f":{n_train}"
     seed_all(seed)
     net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
     batcher = Batcher(tok)
@@ -174,7 +178,10 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     seed_all(seed)
     order = torch.Generator().manual_seed(seed)                            # the same batches for every head
     steps_epoch = math.ceil(len(tr) / 8) // 4                              # as the harness counts (8 x 4)
-    total = steps_epoch * EPOCHS
+    epochs = math.ceil(fixed_steps / steps_epoch) if fixed_steps else EPOCHS
+    total = steps_epoch * epochs
+    if fixed_steps:
+        name += f"s{fixed_steps}"
     head_lr = LR * getattr(net.head, "lr_mult", 1.0)
     opt = torch.optim.AdamW([{"params": list(net.encoder.parameters()), "lr": LR},
                              {"params": list(net.head.parameters()), "lr": head_lr}], lr=LR, eps=1e-8,
@@ -201,12 +208,12 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             z = torch.tensor(predict(net, [task.ids[i] for i in sub], batcher, a.budget * 4))
             yt = torch.tensor(task.y[sub])
             net.head.info["train_loss"] = (F.mse_loss(z[:, 0], yt.float()) if task.reg else F.cross_entropy(z, yt)).item()
-            return {"model": a.model_name, "task": task.name, "head": head_name, "run": run, "seed": seed, "dev": best,
+            return {"model": a.model_name, "task": name, "head": head_name, "run": run, "seed": seed, "dev": best,
                     "step": 0, "last": best, "curve": curve, "steps": 0, "min": round((time.time() - t0) / 60, 2),
                     "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report()}
         best = None
     net.train()
-    for _ in range(EPOCHS):
+    for _ in range(epochs):
         perm = tr[torch.randperm(len(tr), generator=order).numpy()]
         for s in range(steps_epoch):
             idx = perm[s * BATCH:(s + 1) * BATCH]
@@ -226,7 +233,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             if step % task.eval_steps == 0:
                 evaluate()
         evaluate()                                                          # epoch end, as the harness does
-    rec = {"model": a.model_name, "task": task.name, "head": head_name, "run": run, "seed": seed, "dev": best,
+    rec = {"model": a.model_name, "task": name, "head": head_name, "run": run, "seed": seed, "dev": best,
            "step": best_step, "last": curve[-1][1], "curve": curve, "steps": total,
            "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2)}
     # how far each head matrix moved from its start: [cosine with the start, largest change of an entry, rms of the start]
@@ -240,6 +247,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         out = predict(net, task.test_ids, batcher, a.budget * 4)
         rec["test"] = task.score(task.test_y, out)
         rec["test_out"] = out.round(5).tolist()
+    if getattr(a, "keep_net", False):                                       # for probes: the final model
+        rec["net"] = net
     del net, opt, best_state
     torch.cuda.empty_cache()
     return rec
@@ -256,6 +265,8 @@ def main():
     ap.add_argument("--budget", type=int, default=8192, help="padded tokens per training group")
     ap.add_argument("--eval0", action="store_true", help="also score dev before training (recorded in the curve)")
     ap.add_argument("--start-only", action="store_true", help="score the closed-form start on dev and do not train")
+    ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
+    ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
@@ -269,8 +280,9 @@ def main():
     if os.path.isfile(a.out):
         with open(a.out) as f:
             done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")) for r in map(json.loads, f)}
-    for t in a.tasks.split(","):
+    for t, n in ((t, int(n)) for t in a.tasks.split(",") for n in a.n_train.split(",")):
         task = Task(t, tok, a.test)
+        a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "")
         for run in runs:
             for h in a.heads.split(","):
                 if (a.model_name, t, h, run, a.seed) in done:

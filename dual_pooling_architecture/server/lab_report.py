@@ -36,7 +36,9 @@ def main():
         heads = [h for m, h in D if m == model]
         if a.heads:
             heads = [h for h in heads if h in a.heads.split(",") + refs]
-        tasks = [t for t in ORDER if any(k[0] == t for h in heads for k in D[(model, h)])]
+        have = {k[0] for h in heads for k in D[(model, h)]}
+        tasks = [t for t in ORDER if t in have] + sorted(have - set(ORDER), key=lambda t: (t.split(":")[0], "s" in t.split(":")[-1],
+                                                          int(t.split(":")[1].split("s")[0]) if ":" in t else 0))
         print(f"\n## {model} ({a.key}, x100)")
         print(f"{'head':18s}" + "".join(f"{t:>15s}" for t in tasks) + "".join(f"{'all - ' + r:>24s}" for r in refs))
         for h in heads:
