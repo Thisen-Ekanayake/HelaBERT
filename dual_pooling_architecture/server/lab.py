@@ -219,12 +219,15 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     sched = get_linear_schedule_with_warmup(opt, math.ceil(total * WARMUP), total)
     scaler = torch.amp.GradScaler("cuda")
     dev_ids, dev_y = [task.ids[i] for i in dv], task.y[dv]
-    avg = Averages(net) if getattr(a, "avg", False) else None
+    avg, dev_logits = Averages(net) if getattr(a, "avg", False) else None, []
     best, best_step, best_state, curve, step = None, 0, None, [], 0
 
     def evaluate(epoch_end=False):
         nonlocal best, best_step, best_state
-        v = task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4))
+        z = predict(net, dev_ids, batcher, a.budget * 4)
+        v = task.score(dev_y, z)
+        if avg:
+            dev_logits.append((step, z))
         curve.append((step, round(v, 5)))
         if best is None or v > best:
             best, best_step = v, step
@@ -279,6 +282,10 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         rec["head_info"] = net.head.report()
     if avg:
         rec["avg"] = avg.report()
+        folder = os.path.join(os.path.dirname(os.path.abspath(a.out)), "logits")    # dev logits along the run, for mix_report.py
+        os.makedirs(folder, exist_ok=True)
+        np.savez_compressed(os.path.join(folder, f"{a.model_name}_{name.replace(':', '-')}_{head_name}_{run}_{seed}.npz"), y=dev_y,
+                            steps=[s for s, _ in dev_logits], logits=np.stack([z for _, z in dev_logits]).astype(np.float32))
     if a.test:
         net.load_state_dict(best_state)
         out = predict(net, task.test_ids, batcher, a.budget * 4)
