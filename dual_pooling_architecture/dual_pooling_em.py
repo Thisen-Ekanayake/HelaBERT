@@ -94,10 +94,10 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
     The residuals on the rows themselves are (1 - H_ii) times the leave-one-out ones, so a fit with a high leverage leaves
     the encoder little to learn from. one_se takes the largest lam whose leave-one-out loss is within one standard error
     of the lowest (the usual one-standard-error rule): as good as can be told, and with a lower leverage."""
-    X, n = X.double(), len(X)
+    Z, n = X.double(), len(X)                                               # one copy, standardised in place: D can be 40,000
     T = (F.one_hot(y, C) if C > 1 else y[:, None]).double()
-    mu, sd = standardise(X)
-    Z, t0 = (X - mu) / sd, T.mean(0)
+    mu, sd = standardise(Z)
+    Z, t0 = Z.sub_(mu).div_(sd) if Z is not X else (Z - mu) / sd, T.mean(0)
     if Z.shape[1] <= n:
         e, V = torch.linalg.eigh(Z.T @ Z)
         U = Z @ V / e.clamp(min=1e-9).sqrt()
@@ -282,7 +282,7 @@ class EMDualPoolingHead(nn.Module):
                     self.query[j].copy_(k * unit[j])
                 X = passes(self.features, len(self.mu))
                 mu, sd = standardise(X.double())
-                X = (X - mu.float()) / sd.float()
+                X.sub_(mu.float()).div_(sd.float())
                 W, b, info = ridge_loo(X, y, self.C, one_se=self.one_se)
                 self.info[f"loo_round{r + 1}_sharp{k}"] = info["loo_loss"]
                 if best is None or info["loo_loss"] < best[0]:
