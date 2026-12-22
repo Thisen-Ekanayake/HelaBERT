@@ -154,7 +154,9 @@ def fmt_p(p):
 
 
 def compare(a):
-    """One dict per (model, task, other head) for the options of main(): folders, ref, vs, reps, seed, chunk, tasks, models."""
+    """One dict per (model, task, other head) for the options of main(): folders, ref, vs, reps, seed, chunk, tasks, models.
+    a.shared (final_tables.py): the same resamples of a task's test rows for every model, and the resampled and per-run differences
+    are returned too ("d_boot", "d_runs"), so that they can be averaged over models and tasks."""
     sys.path.insert(0, RUNNER_DIR)
     import run_sinhala_glue as rsg  # the runner's loaders and the harness's metric functions
     loaders = {"sa": rsg.data_sa, "old": rsg.data_old, "nhp": rsg.data_nhp, "sts": rsg.data_sts}
@@ -195,7 +197,8 @@ def compare(a):
                 obs[key], preds[key] = 100 * score, pred
                 fns[key] = Spearman(gold_ranks, pred) if reg else MacroF1(gold, pred)
 
-        rng = np.random.default_rng([a.seed, zlib.crc32(f"{model}/{task}".encode())])
+        shared = getattr(a, "shared", False)
+        rng = np.random.default_rng([a.seed, zlib.crc32((task if shared else f"{model}/{task}").encode())])
         boot = defaultdict(list)
         checked = False
         for start in range(0, a.reps, a.chunk):
@@ -230,6 +233,7 @@ def compare(a):
                          "mean": mean, "t_lo": lo, "t_hi": hi, "p_t": p_t,
                          "b_lo": float(np.percentile(d_boot, 2.5)), "b_hi": float(np.percentile(d_boot, 97.5)),
                          "p_b": boot_p(d_boot, mean),
+                         **({"d_boot": d_boot, "d_runs": dict(zip(common, d_obs))} if shared else {}),
                          "sig_ref": sum(p < 0.05 and do > 0 for p, do in zip(p_runs, d_obs)),
                          "sig_other": sum(p < 0.05 and do < 0 for p, do in zip(p_runs, d_obs))})
 

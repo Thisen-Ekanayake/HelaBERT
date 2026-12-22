@@ -6,7 +6,9 @@
 
 One row per encoder and task: mean +/- std over the runs of every head in --show and of --ref, the paired difference ref - base with
 its 95% t-interval, and Holm-adjusted p-values (paired t over the runs; paired bootstrap over the test rows, bootstrap.py) over the
-rows of the table. Then the same difference for every other head, one line each. --tex also writes the first table as LaTeX."""
+rows of the table. Then the mean of ref - base over all rows, and without STS, with a paired t over the run indices and a bootstrap over
+the test rows that all encoders share (ablation_plan.md 8.5), and the difference to every other head, one line each. --tex also writes
+the first table as LaTeX."""
 import argparse
 import math
 
@@ -40,7 +42,7 @@ def main():
     res = bootstrap.load(a.folders)
     others = [h for h in dict.fromkeys([a.base, *a.show]) if h != a.ref]
     rows = bootstrap.compare(argparse.Namespace(folders=a.folders, ref=a.ref, vs=others, reps=a.reps, seed=0, chunk=250,
-                                                models=a.models, tasks=a.tasks))
+                                                models=a.models, tasks=a.tasks, shared=True))
     by = {(r["model"], r["task"], r["other"]): r for r in rows}
 
     def score(m, t, h):
@@ -69,6 +71,15 @@ def main():
         tex.append(" & ".join([first, TASKS[t]] + [("--" if v is None else (rf"\textbf{{{v[0]:.2f}}}" if v[0] == top else f"{v[0]:.2f}"))
                                                   for v in s.values()]
                               + [rf"${r['mean']:+.2f}${star(max(r['p_t_holm'], r['p_b_holm']))}"]) + r" \\")
+    for label, some in (("all rows", cells), ("without STS", [c for c in cells if c[1] != "sts"])):
+        rs = [by[c + (a.base,)] for c in some]
+        if rs:
+            runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rs)))
+            m, lo, hi, p_t = bootstrap.t_test([float(np.mean([r["d_runs"][i] for r in rs])) for i in runs])
+            db, obs = np.mean([r["d_boot"] for r in rs], axis=0), float(np.mean([r["mean"] for r in rs]))
+            print(f"\nPooled, {label} ({len(rs)}): {obs:+.2f}; over {len(runs)} run indices {m:+.2f} [{lo:+.2f}, {hi:+.2f}], p (t) "
+                  f"{bootstrap.fmt_p(p_t)}; test rows [{np.percentile(db, 2.5):+.2f}, {np.percentile(db, 97.5):+.2f}], p (boot) "
+                  f"{bootstrap.fmt_p(bootstrap.boot_p(db, obs))}")
     d = [by[c + (a.base,)]["mean"] for c in cells]
     print(f"\nMean difference over the {len(cells)} rows: {np.mean(d):+.2f}; positive in {sum(x > 0 for x in d)}; Holm p < 0.05 in both tests: "
           f"{sum(max(by[c + (a.base,)]['p_t_holm'], by[c + (a.base,)]['p_b_holm']) < .05 and x > 0 for c, x in zip(cells, d))} better, "
