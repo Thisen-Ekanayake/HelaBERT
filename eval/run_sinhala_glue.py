@@ -54,6 +54,10 @@ an earlier call finished, too, so it can be applied to results made before it ex
 bar (or --max-restarts), it keeps the attempts that bar keeps: attempt k always uses manual_seed 777 + k, so the
 recorded attempts are the ones the rule would run, and the first that reaches the bar is kept; attempts recorded
 after it are listed under unused_attempts (their folders stay). The result equals that bar applied from the start.
+For the classification tasks (sa, old, nhp) the bar can be --restart-below const+M: run i's bar is the macro F1
+that predicting a single class gets on its own dev split (the best over the classes), plus M, so a run that never
+beats a constant prediction on dev is redone (such runs predict one class throughout). The levels are recorded
+in results.json under restart_rule.
 
 Usage (from the project root):
   eval/.venv/bin/python eval/run_sinhala_glue.py --task sa --model eval/models/helabert_base
@@ -69,6 +73,7 @@ import re
 import shutil
 import sys
 import time
+import warnings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.join(ROOT, "eval/Sinhala-GLUE")
@@ -369,9 +374,15 @@ def run_dir(run):
     return run.get("dir", f"run{run['run']}")
 
 
+def bar_of(run, a):
+    """The restart rule's bar for a run: --restart-below X, or with const+M the best macro F1 that predicting a
+    single class gets on the run's own dev split (a.levels, set by run_task), plus M."""
+    return a.restart_below if a.restart_margin is None else a.levels[run["run"]] + a.restart_margin
+
+
 def needs_restart(run, metric, a):
-    """Restart rule: the run's best dev score is below --restart-below and it has restarts left."""
-    return (a.restart_below is not None and run["best_dev"][metric] < a.restart_below
+    """Restart rule: the run's best dev score is below its bar and it has restarts left."""
+    return (a.restart_below is not None and run["best_dev"][metric] < bar_of(run, a)
             and run.get("attempt", 0) < a.max_restarts)
 
 
@@ -385,9 +396,10 @@ def select_attempt(run, metric, a):
     att = sorted(run.get("failed_attempts", []) + [kept] + run.get("unused_attempts", []),
                  key=lambda x: x.get("attempt", 0))
     limit = min(len(att), a.max_restarts + 1)
-    k = next((j for j in range(limit) if att[j]["best_dev"][metric] >= a.restart_below), limit - 1)
+    bar = bar_of(run, a)
+    k = next((j for j in range(limit) if att[j]["best_dev"][metric] >= bar), limit - 1)
     entry = {key: v for key, v in att[k].items() if key != "failed"}
-    if entry["best_dev"][metric] < a.restart_below:
+    if entry["best_dev"][metric] < bar:
         entry["failed"] = True
     if k:
         entry["failed_attempts"] = [dict(x, failed=True) for x in att[:k]]
@@ -441,6 +453,8 @@ def write_results(task_dir, task, metric, runs, a):
                                    "failed_attempts": sum(len(r.get("failed_attempts", [])) for r in runs),
                                    "failed_runs": sum(bool(r.get("failed")) for r in runs),
                                    "unused_attempts": sum(len(r.get("unused_attempts", [])) for r in runs)}
+        if a.restart_margin is not None:  # const+M: each split's single-class level (the bar is level + M)
+            summary["restart_rule"].update(margin=a.restart_margin, levels=[a.levels[i] for i in range(a.runs)])
     path = os.path.join(task_dir, "results.json")
     with open(path + ".tmp", "w") as f:  # write, then rename: a crash never leaves a half-written file
         json.dump(summary, f, indent=1)
@@ -468,6 +482,16 @@ def run_task(task, a):
         n_train = len(train)
         data = (train, to_predict, test_gold)
     print(f"== {task}: {n_train} train rows, {len(to_predict)} test rows", flush=True)
+    a.levels = {}
+    if a.restart_margin is not None:  # const+M: the bar of run i is its dev split's single-class level + M
+        for i in range(a.runs):
+            _, dev = train_test_split(train, test_size=0.2, random_state=777 * i)  # run i's dev split
+            y = dev["labels"].tolist()[: a.max_train or None]
+            with warnings.catch_warnings():  # classes never predicted: sklearn warns, scores their F1 as 0
+                warnings.simplefilter("ignore")
+                a.levels[i] = max(float(macro_f1(y, [c] * len(y))) for c in sorted(set(y), key=str))
+        print(f"== {task}: restart rule {a.restart_below}: single-class dev levels "
+              f"{', '.join(f'{v:.4f}' for v in a.levels.values())}", flush=True)
 
     runs = resume_runs(task_dir, task, a) if a.resume else []
     summary = None
@@ -477,7 +501,7 @@ def run_task(task, a):
             for i, r in enumerate(runs):
                 runs[i] = select_attempt(r, metric, a)
                 if runs[i].get("attempt", 0) != r.get("attempt", 0):
-                    print(f"   run {i}: under bar {a.restart_below} (max {a.max_restarts} restarts) attempt "
+                    print(f"   run {i}: under bar {bar_of(r, a):.4f} (max {a.max_restarts} restarts) attempt "
                           f"{runs[i].get('attempt', 0)} is kept instead of attempt {r.get('attempt', 0)} (best dev "
                           f"{metric} {runs[i]['best_dev'][metric]:.4f})", flush=True)
         summary = write_results(task_dir, task, metric, runs, a)
@@ -488,7 +512,7 @@ def run_task(task, a):
             attempt = prev.get("attempt", 0) + 1 if prev else 0
             manual_seed = MANUAL_SEED + attempt
             if prev:
-                print(f"   run {i}: best dev {metric} {prev['best_dev'][metric]:.4f} < {a.restart_below}: restart "
+                print(f"   run {i}: best dev {metric} {prev['best_dev'][metric]:.4f} < {bar_of(prev, a):.4f}: restart "
                       f"{attempt} of {a.max_restarts}, manual_seed {manual_seed}", flush=True)
             summary = run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cuda)
 
@@ -573,7 +597,7 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
            "test": {k: float(v) for k, v in scores.items()},
            "best_dev": {"step": int(best_row["global_step"]), metric: float(best_row[metric])},
            "minutes": round((time.time() - t0) / 60, 1), **extra}
-    if a.restart_below is not None and run["best_dev"][metric] < a.restart_below:
+    if a.restart_below is not None and run["best_dev"][metric] < bar_of(run, a):
         run["failed"] = True
     if prev is None:
         runs.append(run)
@@ -613,16 +637,29 @@ def main():
                                                   "+ linear), A-J = dual pooling variants (VARIANTS)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
-    ap.add_argument("--restart-below", type=float, help="restart rule: redo a run whose best dev score (the task's "
-                                                        "target metric) is below this, on the same dev split with "
-                                                        "manual_seed 777 + attempt; with --resume also finished runs "
-                                                        "(recorded attempts are reused: the first that reaches the "
-                                                        "bar is kept)")
+    ap.add_argument("--restart-below", metavar="X | const+M",
+                    help="restart rule: redo a run whose best dev score (the task's target metric) is below X, or "
+                         "(sa, old, nhp) below const+M = the macro F1 that predicting a single class gets on the "
+                         "run's dev split, plus M; on the same dev split with manual_seed 777 + attempt. With "
+                         "--resume also finished runs (recorded attempts are reused: the first that reaches the "
+                         "bar is kept)")
     ap.add_argument("--max-restarts", type=int, default=3, help="restart rule: at most this many restarts per run")
     a = ap.parse_args()
     if a.max_restarts < 0:
         sys.exit("--max-restarts must be 0 or more")
     tasks = TASKS if a.task == "all" else a.task.split(",")
+    a.restart_margin = None  # --restart-below X (a number) or const+M (classification: single-class level + M)
+    if a.restart_below is not None:
+        m = re.fullmatch(r"const\+(\d+(?:\.\d*)?|\.\d+)", a.restart_below)
+        if m:
+            a.restart_margin = float(m.group(1))
+            if any(TASK_CFG[t][0] != "text" for t in tasks if t in TASK_CFG):
+                sys.exit("--restart-below const+M is for the sentence classification tasks (sa, old, nhp) only")
+        else:
+            try:
+                a.restart_below = float(a.restart_below)
+            except ValueError:
+                sys.exit(f"--restart-below takes a number or const+M, not {a.restart_below!r}")
     if a.head and any(TASK_CFG[t][0] == "token" for t in tasks):
         sys.exit("--head applies to the sentence-level tasks only (sa old nhp sts)")
     if a.head_lr and not a.head:

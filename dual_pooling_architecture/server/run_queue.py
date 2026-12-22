@@ -8,14 +8,16 @@
 Queue file: one job per line, '#' starts a comment (gen_queue.py writes them):
     tier  model                task  head  head_lr  runs  max_train  [restart_below]
     T1    helabert_small_new   sa    F     -        5     0
-    T1    helabert_base        sts   F     -        5     0          0.5
+    T1    helabert_base        sts   F     -        5     0          0.4
+    T3    xlm_roberta_base     nhp   A     -        5     0          const+0.01
 Each job is one call of eval/run_sinhala_glue.py:
     --model repo/eval/models/<model> --task <task> --head <head> [--head-lr <head_lr>] --runs <runs>
     [--max-train <max_train>] [--restart-below <restart_below>]
     --out outputs/<tier>/head_<head>[_hlr<head_lr>][_smoke<max_train>] --resume
 so results land in outputs/<tier>/<head dir>/<model>/<task>/results.json, and the job's output is appended to
 logs/<tier>/<model>_<task>_<head dir>.log. With restart_below (the runner's restart rule) a job is done only once
-its results.json records that rule, so a line with it applies the rule to a task that was finished without it.
+its results.json records that rule (the same bar: a number, or const+M for the classification tasks), so a line
+with it applies the rule to a task that was finished without it, or with another bar.
 
 Crash safety (resume.sh restarts this queue from cron after a reboot or a crash):
 - One queue at a time: an flock on /dev/shm/helabert_dp_queue.lock (a reboot empties /dev/shm). A second queue
@@ -95,10 +97,18 @@ def read_jobs(paths):
             if restart != "-":
                 args += ["--restart-below", restart]
             jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args,
-                         "restart_below": None if restart == "-" else float(restart),
+                         "restart_below": None if restart == "-" else restart,  # a number, or const+M
                          "results": os.path.join(out, model, task, "results.json"),
                          "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
     return jobs
+
+
+def same_bar(recorded, wanted):
+    """The bar results.json records (a number, or a string such as const+0.01) is the queue line's."""
+    try:
+        return recorded is not None and float(recorded) == float(wanted)
+    except (TypeError, ValueError):
+        return str(recorded) == wanted
 
 
 def complete(job):
@@ -110,7 +120,8 @@ def complete(job):
         return False
     if not r.get("complete"):
         return False
-    return job.get("restart_below") is None or (r.get("restart_rule") or {}).get("below") == job["restart_below"]
+    return job.get("restart_below") is None or same_bar((r.get("restart_rule") or {}).get("below"),
+                                                        job["restart_below"])
 
 
 def failures():
