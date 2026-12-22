@@ -15,6 +15,10 @@ two agree while the weights move little). Rules compared, each with its checkpoi
 Every rule (step and a) is chosen on one half of the dev rows and scored on the other half, both ways round, over 20 random
 halvings; so no score below comes from rows that chose anything. `end` is the same without a choice of the step (last step).
 
+Runs made with lab.py --mix also hold the dev logits of the real mixtures of the weights at the best checkpoint (chosen on all
+dev rows, the same for every rule). A second table compares, with the same halvings, w = 1, w = 1/2, and w with the lowest
+calibrated dev loss (what --mix does) or the best dev score, and the start (w = 0).
+
 Usage: mix_report.py v3/logits [--tasks nhp,sa] [--heads EM2s,A]"""
 import argparse
 import collections
@@ -79,6 +83,22 @@ def spearman(y, z):
     return np.corrcoef(a, b)[0, 1]
 
 
+def real_mixtures(y, w, Z, reg, halvings):
+    """Cross-fitted scores (x100) of the rules for the weight w, given the outputs Z (weights, rows, C) of the real mixtures."""
+    sc = lambda j, r: spearman(y[r], Z[j, r, 0]) if reg else macro(y[r], Z[j, r].argmax(-1), Z.shape[2])        # noqa: E731
+    w, res, rng = list(w), collections.defaultdict(list), np.random.default_rng(0)
+    for _ in range(halvings):
+        perm = rng.permutation(len(y))
+        for sel, ev in ((perm[::2], perm[1::2]), (perm[1::2], perm[::2])):
+            for name, j in (("none", w.index(1)), ("half", w.index(.5)), ("start", w.index(0)),
+                            ("loss", min(range(len(w)), key=lambda j: calibrated(y[sel], Z[j, sel], reg))),
+                            ("score", max(range(len(w)), key=lambda j: sc(j, sel)))):
+                res[name].append(sc(j, ev))
+                if name == "loss":
+                    res["w loss"].append(w[j] / 100)
+    return {k: 100 * np.mean(v) for k, v in res.items()}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder")
@@ -86,7 +106,7 @@ def main():
     ap.add_argument("--heads")
     ap.add_argument("--halvings", type=int, default=20)
     a = ap.parse_args()
-    out = collections.defaultdict(list)
+    out, real = collections.defaultdict(list), collections.defaultdict(list)
     for fn in sorted(glob.glob(os.path.join(a.folder, "*.npz"))):
         model, task, head = NAME.match(os.path.basename(fn)).groups()
         if (a.tasks and task not in a.tasks.split(",")) or (a.heads and head not in a.heads.split(",")):
@@ -98,6 +118,8 @@ def main():
         reg = L.shape[2] == 1
         C = L.shape[2]
         y = y if reg else y.astype(int)
+        if "mix_logits" in d:
+            real[(model, task, head)].append(real_mixtures(y, d["mix_weights"], d["mix_logits"].astype(np.float64), reg, a.halvings))
         # score[step, a] and loss per row need the mixed logits once
         mix = np.stack([(1 - g) * L[:1] + g * L[1:] for g in GRID], 1)                           # steps, grid, rows, C
         if reg:
@@ -137,6 +159,15 @@ def main():
     for (model, task, head), rows in sorted(out.items(), key=lambda x: (x[0][0], x[0][1], x[0][2])):
         print(f"{model.replace('helabert_', '') + ' ' + task + ' ' + head:36s} n={len(rows):<3d}"
               + "".join(f"{np.mean([r[c] for r in rows]):9.2f}" for c in cols))
+
+    if real:
+        cols = ["start", "none", "half", "loss", "w loss", "score"]
+        print(f"\n{'(real mixtures, cross-fitted, x100)':42s}" + "".join(f"{c:>9s}" for c in cols) + f"{'loss - none':>20s}")
+        for (model, task, head), rows in sorted(real.items(), key=lambda x: (x[0][0], x[0][1], x[0][2])):
+            d = [r["loss"] - r["none"] for r in rows]
+            print(f"{model.replace('helabert_', '') + ' ' + task + ' ' + head:36s} n={len(rows):<3d}"
+                  + "".join(f"{np.mean([r[c] for r in rows]):9.2f}" for c in cols)
+                  + f"{np.mean(d):+13.2f} ({sum(x > 0 for x in d)}/{len(d)})")
 
 
 if __name__ == "__main__":

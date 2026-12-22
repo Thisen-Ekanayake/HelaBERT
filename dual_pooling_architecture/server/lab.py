@@ -229,7 +229,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         nonlocal best, best_step, best_state
         z = predict(net, dev_ids, batcher, a.budget * 4)
         v = task.score(dev_y, z)
-        if avg:
+        if avg or mix:
             dev_logits.append((step, z))
         curve.append((step, round(v, 5)))
         if best is None or v > best:
@@ -285,10 +285,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         rec["head_info"] = net.head.report()
     if avg:
         rec["avg"] = avg.report()
-        folder = os.path.join(os.path.dirname(os.path.abspath(a.out)), "logits")    # dev logits along the run, for mix_report.py
-        os.makedirs(folder, exist_ok=True)
-        np.savez_compressed(os.path.join(folder, f"{a.model_name}_{name.replace(':', '-')}_{head_name}_{run}_{seed}.npz"), y=dev_y,
-                            steps=[s for s, _ in dev_logits], logits=np.stack([z for _, z in dev_logits]).astype(np.float32))
+
     def test():
         out = predict(net, task.test_ids, batcher, a.budget * 4)
         return {"test": task.score(task.test_y, out), "test_out": out.round(5).tolist()}
@@ -296,14 +293,21 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         net.load_state_dict(best_state)
         rec.update(test())
     if mix:                                                                 # as --mix of eval/run_sinhala_glue.py
-        tried = []
+        tried, mixed = [], []
         for w in R.MIX_WEIGHTS:
             net.load_state_dict(interpolate(start_state, best_state, w))
             z = predict(net, dev_ids, batcher, a.budget * 4)
             tried.append({"weight": w, "loss": calibrated_loss(dev_y, z), "dev": round(task.score(dev_y, z), 5)})
+            mixed.append(z)
         w = min(tried, key=lambda x: x["loss"])["weight"]
         net.load_state_dict(interpolate(start_state, best_state, w))
         rec["mix"] = {"weight": w, "dev": tried, **(test() if a.test else {})}
+    if avg or mix:                                                          # dev outputs, for mix_report.py
+        folder = os.path.join(os.path.dirname(os.path.abspath(a.out)), "logits")
+        os.makedirs(folder, exist_ok=True)
+        np.savez_compressed(os.path.join(folder, f"{a.model_name}_{name.replace(':', '-')}_{head_name}_{run}_{seed}.npz"), y=dev_y,
+                            steps=[s for s, _ in dev_logits], logits=np.stack([z for _, z in dev_logits]).astype(np.float32),
+                            **({"mix_weights": R.MIX_WEIGHTS, "mix_logits": np.stack(mixed).astype(np.float32)} if mix else {}))
     if getattr(a, "keep_net", False):                                       # for probes: the final model
         rec["net"] = net
     del net, opt, best_state, start_state
