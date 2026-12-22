@@ -10,7 +10,7 @@ Baselines, as in dual_pooling_head.py / the harness:
 import torch
 from torch import nn
 
-from dual_pooling_em import EMDualPoolingHead, mean_pool, ridge_loo, soft_match
+from dual_pooling_em import DEPTH_SETS, EMDualPoolingHead, mean_pool, ridge_loo, soft_match
 from dual_pooling_em import standardise as _standardise
 from dual_pooling_head import VARIANTS, DualPoolingHead
 
@@ -294,11 +294,23 @@ class EM(EMDualPoolingHead):
     """dual_pooling_em.py's head, with the lab's interface."""
     warm = True
 
-    def __init__(self, H, C, pair, cfg, **kw):
-        super().__init__(H, C, pair, dropout=cfg.hidden_dropout_prob, **kw)
+    def __init__(self, H, C, pair, cfg, depths=None, **kw):
+        self.args, self.sets = (H, C, pair, cfg), DEPTH_SETS if depths == "loo" else depths
+        super().__init__(H, C, pair, dropout=cfg.hidden_dropout_prob, **{**kw, **(self.sets[-1] if self.sets else {})})
+        self.kw = kw
 
     def warm_start(self, net, ids, y, batcher, task, budget):
         from lab import groups
+        if self.sets:                                                       # as EMDualPoolingClassifier.fit_start
+            fits = []
+            for d in self.sets:
+                net.head = EM(*self.args, **{**self.kw, **d}).to(self.mu.device)
+                net.head.warm_start(net, ids, y, batcher, task, budget)
+                fits.append(net.head)
+            net.head = min(fits, key=lambda h: h.info["loo_loss"])
+            net.head.info["depths"] = {"kept": str(self.sets[fits.index(net.head)]),
+                                       "loo_loss": {str(d): h.info["loo_loss"] for d, h in zip(self.sets, fits)}}
+            return
         net.eval()
         dev, G = self.mu.device, groups([len(v) for v in ids], budget)
 
@@ -360,6 +372,8 @@ HEADS = {
     # EM2s with token streams at more depths (0 = embeddings, 1 = last layer)
     "L_mid": (EM, dict(rounds=2, one_se=True, tok=(0.5, "last"))),
     "L_emb": (EM, dict(rounds=2, one_se=True, tok=("emb", "last"))),
+    "L_auto": (EM, dict(rounds=2, one_se=True, depths="loo")),
+    "L_last_rel3": (EM, dict(rounds=2, one_se=True, rel=("emb", 0.5, "last"))),
     "L_emb_mid": (EM, dict(rounds=2, one_se=True, tok=("emb", 0.5, "last"))),
     "L_thirds": (EM, dict(rounds=2, one_se=True, tok=(1 / 3, 2 / 3, "last"))),
     "L_midonly": (EM, dict(rounds=2, one_se=True, tok=(0.5,))),
