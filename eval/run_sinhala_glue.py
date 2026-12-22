@@ -50,7 +50,10 @@ failed to train (on base STS such runs collapse to a constant prediction), so it
 with manual_seed 777 + attempt (attempt 1, 2, ...), up to --max-restarts times. Attempt k > 0 lives in run<i>_r<k>/.
 In results.json each run lists its seed, attempt and folder, and the attempts it replaced under failed_attempts; a
 run still below X after the last restart is kept and marked failed. With --resume the rule is applied to the runs
-an earlier call finished, too, so it can be applied to results made before it existed.
+an earlier call finished, too, so it can be applied to results made before it existed. Applied again with another
+bar (or --max-restarts), it keeps the attempts that bar keeps: attempt k always uses manual_seed 777 + k, so the
+recorded attempts are the ones the rule would run, and the first that reaches the bar is kept; attempts recorded
+after it are listed under unused_attempts (their folders stay). The result equals that bar applied from the start.
 
 Usage (from the project root):
   eval/.venv/bin/python eval/run_sinhala_glue.py --task sa --model eval/models/helabert_base
@@ -372,6 +375,27 @@ def needs_restart(run, metric, a):
             and run.get("attempt", 0) < a.max_restarts)
 
 
+def select_attempt(run, metric, a):
+    """Restart rule, --resume: the run entry as the rule with this bar and --max-restarts would have left it, made
+    from the attempts already recorded. Attempt k always runs with manual_seed 777 + k, so these are the attempts
+    the rule would have run: the first of attempts 0..max_restarts whose best dev reaches the bar is kept, those
+    before it are failed_attempts, and those after it (run under a higher bar or more restarts) are kept apart as
+    unused_attempts. If none reaches the bar, the last of them is kept (needs_restart() may then run one more)."""
+    kept = {k: v for k, v in run.items() if k not in ("failed_attempts", "unused_attempts")}
+    att = sorted(run.get("failed_attempts", []) + [kept] + run.get("unused_attempts", []),
+                 key=lambda x: x.get("attempt", 0))
+    limit = min(len(att), a.max_restarts + 1)
+    k = next((j for j in range(limit) if att[j]["best_dev"][metric] >= a.restart_below), limit - 1)
+    entry = {key: v for key, v in att[k].items() if key != "failed"}
+    if entry["best_dev"][metric] < a.restart_below:
+        entry["failed"] = True
+    if k:
+        entry["failed_attempts"] = [dict(x, failed=True) for x in att[:k]]
+    if att[k + 1:]:
+        entry["unused_attempts"] = [{key: v for key, v in x.items() if key != "failed"} for x in att[k + 1:]]
+    return entry
+
+
 def resume_runs(task_dir, task, a):
     """--resume: the runs that an interrupted earlier call of this task finished, read from its results.json (which
     is rewritten, atomically, after every run). It must have been made with the same model and settings. Folders
@@ -394,7 +418,7 @@ def resume_runs(task_dir, task, a):
             runs = old["runs"]
             if [r["run"] for r in runs] != list(range(len(runs))):
                 sys.exit(f"--resume: {path} holds runs {[r['run'] for r in runs]}, expected 0..{len(runs) - 1}")
-    keep = {run_dir(r) for r in runs} | {run_dir(f) for r in runs for f in r.get("failed_attempts", [])}
+    keep = {run_dir(x) for r in runs for x in [r] + r.get("failed_attempts", []) + r.get("unused_attempts", [])}
     for name in sorted(os.listdir(task_dir)) if os.path.isdir(task_dir) else []:
         if (re.fullmatch(r"run\d+(_r\d+)?", name) and name not in keep) or name.endswith(".tmp"):
             print(f"== {task}: --resume: deleting {name}, left unfinished", flush=True)
@@ -415,7 +439,8 @@ def write_results(task_dir, task, metric, runs, a):
         summary["restart_rule"] = {"below": a.restart_below, "max_restarts": a.max_restarts,
                                    "manual_seed": f"{MANUAL_SEED} + attempt",
                                    "failed_attempts": sum(len(r.get("failed_attempts", [])) for r in runs),
-                                   "failed_runs": sum(bool(r.get("failed")) for r in runs)}
+                                   "failed_runs": sum(bool(r.get("failed")) for r in runs),
+                                   "unused_attempts": sum(len(r.get("unused_attempts", [])) for r in runs)}
     path = os.path.join(task_dir, "results.json")
     with open(path + ".tmp", "w") as f:  # write, then rename: a crash never leaves a half-written file
         json.dump(summary, f, indent=1)
@@ -448,6 +473,13 @@ def run_task(task, a):
     summary = None
     if runs:
         print(f"== {task}: --resume: keeping runs 0-{len(runs) - 1} from {task_dir}/results.json", flush=True)
+        if a.restart_below is not None:  # the attempts this bar keeps (another bar may have kept others)
+            for i, r in enumerate(runs):
+                runs[i] = select_attempt(r, metric, a)
+                if runs[i].get("attempt", 0) != r.get("attempt", 0):
+                    print(f"   run {i}: under bar {a.restart_below} (max {a.max_restarts} restarts) attempt "
+                          f"{runs[i].get('attempt', 0)} is kept instead of attempt {r.get('attempt', 0)} (best dev "
+                          f"{metric} {runs[i]['best_dev'][metric]:.4f})", flush=True)
         summary = write_results(task_dir, task, metric, runs, a)
     for i in range(a.runs):
         # a new run, or (restart rule) a finished run below the bar: one more attempt on the same split
@@ -547,7 +579,10 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         runs.append(run)
     else:  # the attempts this one replaces, oldest first
         prev["failed"] = True  # below the bar (entries made before the rule existed have no flag)
+        unused = prev.pop("unused_attempts", [])  # none in practice: select_attempt() keeps the last attempt
         run["failed_attempts"] = prev.pop("failed_attempts", []) + [prev]
+        if unused:
+            run["unused_attempts"] = unused
         runs[i] = run
     print(f"   run {i}{f' (attempt {attempt})' if attempt else ''}: test {metric} {scores[metric]:.4f} | best dev "
           f"{metric} {run['best_dev'][metric]:.4f} at step {run['best_dev']['step']} | {run['minutes']} min", flush=True)
@@ -580,7 +615,9 @@ def main():
                                                   "2e-5); needs --head")
     ap.add_argument("--restart-below", type=float, help="restart rule: redo a run whose best dev score (the task's "
                                                         "target metric) is below this, on the same dev split with "
-                                                        "manual_seed 777 + attempt; with --resume also finished runs")
+                                                        "manual_seed 777 + attempt; with --resume also finished runs "
+                                                        "(recorded attempts are reused: the first that reaches the "
+                                                        "bar is kept)")
     ap.add_argument("--max-restarts", type=int, default=3, help="restart rule: at most this many restarts per run")
     a = ap.parse_args()
     if a.max_restarts < 0:

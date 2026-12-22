@@ -6,8 +6,8 @@
 Reads every <tier>/<head dir>/<model>/<task>/results.json under the given folders (a head dir that appears in two
 folders is an error). For each model and task it prints:
   - each head: test metric mean +/- std (ddof = 0, as the harness reports) over its runs, the number of runs, the
-    restarts (restart rule: failed attempts that were redone, and runs still failed), best dev, minutes per run,
-    and diagnostics means (alpha entropy, |W_q c| / |w|, prediction agreement);
+    restarts (restart rule: failed attempts that were redone, runs still failed, unused attempts), best dev,
+    minutes per run, and diagnostics means (alpha entropy, |W_q c| / |w|, prediction agreement);
   - paired differences ref - other over the split runs both heads have (matched by run index, i.e. dev split):
     mean, 95% t-interval, and how many runs ref wins.
 Scores are in percent (x 100).
@@ -74,12 +74,14 @@ def main():
             if agree is None and diag_mean(r, "pred_max_abs_diff") is not None:
                 agree = 1.0 - min(1.0, diag_mean(r, "pred_max_abs_diff"))
             flag = "" if r.get("complete") else " (incomplete)"
-            # restart rule: failed attempts that were redone, and runs still below the bar after the last restart
+            # restart rule: failed attempts that were redone, runs still below the bar after the last restart, and
+            # attempts recorded under another bar that this bar does not use
             restarts = "-"
             if r.get("restart_rule"):
                 restarts = str(sum(len(x.get("failed_attempts", [])) for x in r["runs"]))
                 still = sum(bool(x.get("failed")) for x in r["runs"])
-                restarts += f" ({still} failed)" if still else ""
+                unused = sum(len(x.get("unused_attempts", [])) for x in r["runs"])
+                restarts += (f" ({still} failed)" if still else "") + (f" ({unused} unused)" if unused else "")
             print(f"| {h}{flag} | {mean:.2f} ± {std:.2f} | {len(v)} | {restarts} | {dev:.2f} | {mins:.1f} | "
                   f"{fmt(diag_mean(r, 'alpha_entropy_mean'), 3)} | {fmt(diag_mean(r, 'query_ratio_mean'), 3)} | "
                   f"{fmt(agree, 3)} |")
