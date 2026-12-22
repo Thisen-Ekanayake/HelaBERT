@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Head design lab: the Sinhala-GLUE fine-tuning protocol of eval/run_sinhala_glue.py, made fast, dev scores only.
+
+Same protocol as the harness runs (T1-T3): AdamW (lr 2e-5, eps 1e-8, weight decay 1e-8), linear schedule with 6%
+warmup, 5 epochs, batches of 32, gradient clipping at 1.0, fp16 with a gradient scaler, max length 512, dev split i =
+train_test_split(test_size=0.2, random_state=777 i), manual_seed 777, dev evaluation every 50 steps (STS: 38) and at
+each epoch end, score = the best dev value of the task metric. What differs, none of it part of the protocol:
+  - inputs are padded to the longest of their group instead of always to 512, and the 32 examples of a batch are
+    grouped by length. The gradient is still the mean over the same 32 examples; only dropout masks differ.
+  - the encoder is read from disk once per process, and nothing is saved except one JSON line per run.
+  - the test set is not touched unless --test is given (for the final, pre-registered comparison only).
+
+Usage: python lab.py --model eval/models/helabert_small_new --tasks sa,old --heads A,P --runs 0-4 --out v3/lab.jsonl
+Runs already in --out (same model, task, head, run, seed) are skipped, so a killed job can simply be started again.
+"""
+import argparse
+import copy
+import json
+import math
+import os
+import random
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+for p in (os.path.join(ROOT, "eval"), os.path.dirname(os.path.abspath(__file__))):
+    sys.path.insert(0, p)
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import torch  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
+from scipy.stats import spearmanr  # noqa: E402
+from sklearn.metrics import f1_score  # noqa: E402
+from sklearn.model_selection import train_test_split  # noqa: E402
+from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup  # noqa: E402
+from transformers.utils import logging as hf_logging  # noqa: E402
+
+import run_sinhala_glue as R  # noqa: E402
+from dual_pooling_head import special_token_ids  # noqa: E402
+from lab_heads import HEADS, build_head  # noqa: E402
+
+hf_logging.set_verbosity_error()
+PAPER = {  # the paper's four tasks (single texts): text column, label column, dev evaluation interval
+    "category": ("comments", "labels", 25), "source": ("comment", "label", 50),
+    "style": ("comments", "labels", 50), "sentiment": ("comment_phrase", "comment_sentiment", 25)}
+
+
+def paper_task(name):
+    """(train frame, test texts, test labels) of a task of the paper, from data/paper-tasks/<name>_{train,test}.csv."""
+    x, y, _ = PAPER[name]
+    tr, te = (pd.read_csv(os.path.join(ROOT, "data/paper-tasks", f"{name}_{s}.csv"))[[x, y]].dropna()
+              .rename(columns={x: "text", y: "labels"}).reset_index(drop=True) for s in ("train", "test"))
+    return tr, te["text"].tolist(), te["labels"].tolist()
+
+
+DATA = {"sa": R.data_sa, "nhp": R.data_nhp, "sts": R.data_sts, "old": R.data_old,
+        **{k: (lambda k=k: paper_task(k)) for k in PAPER}}
+LR, WD, WARMUP, EPOCHS, BATCH, CLIP = 2e-5, 1e-8, 0.06, 5, 32, 1.0
+
+
+def seed_all(s):
+    random.seed(s)
+    np.random.seed(s)
+    torch.manual_seed(s)
+    torch.cuda.manual_seed_all(s)
+
+
+class Task:
+    """A task's rows, tokenised once: ids (list of int arrays), labels, and the (seg a, seg b) content masks."""
+
+    def __init__(self, name, tok, with_test=False):
+        train, test_x, test_y = DATA[name]()
+        self.name, self.reg = name, name == "sts"
+        if name in PAPER:
+            lab = sorted(train["labels"].unique().tolist())
+            self.n_labels, self.metric, self.eval_steps = len(lab), "macro_f1", PAPER[name][2]
+        else:
+            lab = R.TASK_CFG[name][1]
+            self.n_labels, self.metric, self.eval_steps = (R.TASK_CFG[name][k] for k in (2, 4, 3))
+        self.pair = "text_a" in train.columns
+        texts = ((train["text_a"].astype(str).tolist(), train["text_b"].astype(str).tolist()) if self.pair
+                 else (train["text"].astype(str).tolist(),))
+        enc = lambda t: [np.array(x) for x in tok(*t, truncation=True, max_length=512)["input_ids"]]  # noqa: E731
+        num = lambda ys: np.array([lab.index(v) for v in ys] if lab else list(ys), float if self.reg else int)  # noqa
+        self.ids, self.y = enc(texts), num(train["labels"])
+        self.test_ids = self.test_y = None
+        if with_test:
+            self.test_ids = enc(([str(p[0]) for p in test_x], [str(p[1]) for p in test_x]) if self.pair
+                                else ([str(t) for t in test_x],))
+            self.test_y = num(test_y)
+
+    def split(self, run):
+        return train_test_split(np.arange(len(self.ids)), test_size=0.2, random_state=777 * run)
+
+    def score(self, y, out):
+        if self.reg:
+            v = spearmanr(y, out[:, 0])[0]
+            return 0.0 if np.isnan(v) else float(v)
+        return float(f1_score(y, out.argmax(1), average="macro"))
+
+
+def groups(lens, budget):
+    """Index groups of similar length (longest first inside a group limit of budget padded tokens)."""
+    order, out, cur = np.argsort(lens, kind="stable"), [], []
+    for i in order:
+        if cur and lens[i] * (len(cur) + 1) > budget:
+            out.append(cur)
+            cur = []
+        cur.append(i)
+    return out + [cur]
+
+
+class Batcher:
+    def __init__(self, tok, dev="cuda"):
+        self.pad, self.sep, self.dev = tok.pad_token_id, tok.sep_token_id, dev
+        self.special = torch.tensor(special_token_ids(tok), device=dev)
+
+    def __call__(self, ids):
+        n = (max(len(x) for x in ids) + 7) // 8 * 8
+        x = np.full((len(ids), n), self.pad)
+        for r, v in enumerate(ids):
+            x[r, :len(v)] = v
+        lens = torch.tensor([len(v) for v in ids])
+        x = torch.from_numpy(x).pin_memory().to(self.dev, non_blocking=True)
+        mask = (torch.arange(n)[None] < lens[:, None]).long().to(self.dev, non_blocking=True)
+        content = mask.bool() & ~torch.isin(x, self.special)
+        seen = torch.cumsum((x == self.sep).int(), 1) - (x == self.sep).int() > 0        # after the first [SEP]
+        return x, mask, content & ~seen, content & seen
+
+
+class Net(torch.nn.Module):
+    def __init__(self, encoder, head):
+        super().__init__()
+        self.encoder, self.head = encoder, head
+
+    def forward(self, x, mask, ma, mb):
+        many = self.head.needs_layers
+        o = self.encoder(input_ids=x, attention_mask=mask, output_hidden_states=many)
+        return self.head(o.hidden_states if many else o.last_hidden_state, ma, mb)
+
+
+@torch.no_grad()
+def predict(net, ids, batcher, budget):
+    net.eval()
+    out = None
+    for g in groups([len(x) for x in ids], budget):
+        with torch.autocast("cuda", dtype=torch.float16):
+            z = net(*batcher([ids[i] for i in g]))
+        z = (z["logits"] if isinstance(z, dict) else z).float().cpu().numpy()
+        if out is None:
+            out = np.zeros((len(ids), z.shape[1]), np.float32)
+        out[g] = z
+    return out
+
+
+def loss_of(z, y, task, n):
+    """Sum over the group / n, so the groups of a batch add up to the batch mean. Heads may return extra losses."""
+    logits, aux = (z["logits"], z.get("aux", 0.0)) if isinstance(z, dict) else (z, 0.0)
+    main = (F.mse_loss(logits.squeeze(-1).float(), y.float(), reduction="sum") if task.reg
+            else F.cross_entropy(logits.float(), y, reduction="sum"))
+    return (main + (aux(y, task) if callable(aux) else aux)) / n
+
+
+def train_run(encoder0, H, tok, task, head_name, run, seed, a):
+    t0 = time.time()
+    tr, dv = task.split(run)
+    seed_all(seed)
+    net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
+    batcher = Batcher(tok)
+    if getattr(net.head, "warm", False):                                    # closed-form start: train part only
+        net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 4)
+    seed_all(seed)
+    order = torch.Generator().manual_seed(seed)                            # the same batches for every head
+    steps_epoch = math.ceil(len(tr) / 8) // 4                              # as the harness counts (8 x 4)
+    total = steps_epoch * EPOCHS
+    head_lr = LR * getattr(net.head, "lr_mult", 1.0)
+    opt = torch.optim.AdamW([{"params": list(net.encoder.parameters()), "lr": LR},
+                             {"params": list(net.head.parameters()), "lr": head_lr}], lr=LR, eps=1e-8,
+                            weight_decay=WD, fused=True)
+    sched = get_linear_schedule_with_warmup(opt, math.ceil(total * WARMUP), total)
+    scaler = torch.amp.GradScaler("cuda")
+    dev_ids, dev_y = [task.ids[i] for i in dv], task.y[dv]
+    best, best_step, best_state, curve, step = None, 0, None, [], 0
+
+    def evaluate():
+        nonlocal best, best_step, best_state
+        v = task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4))
+        curve.append((step, round(v, 5)))
+        if best is None or v > best:
+            best, best_step = v, step
+            if a.test:
+                best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
+        net.train()
+
+    if a.eval0:
+        evaluate()
+        best = None
+    net.train()
+    for _ in range(EPOCHS):
+        perm = tr[torch.randperm(len(tr), generator=order).numpy()]
+        for s in range(steps_epoch):
+            idx = perm[s * BATCH:(s + 1) * BATCH]
+            for g in groups([len(task.ids[i]) for i in idx], a.budget):
+                y = torch.tensor(task.y[idx[g]], device="cuda")
+                with torch.autocast("cuda", dtype=torch.float16):
+                    z = net(*batcher([task.ids[i] for i in idx[g]]))
+                    loss = loss_of(z, y, task, len(idx))
+                scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(net.parameters(), CLIP)
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            step += 1
+            if step % task.eval_steps == 0:
+                evaluate()
+        evaluate()                                                          # epoch end, as the harness does
+    rec = {"model": a.model_name, "task": task.name, "head": head_name, "run": run, "seed": seed, "dev": best,
+           "step": best_step, "last": curve[-1][1], "curve": curve, "steps": total,
+           "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2)}
+    if hasattr(net.head, "report"):
+        rec["head_info"] = net.head.report()
+    if a.test:
+        net.load_state_dict(best_state)
+        out = predict(net, task.test_ids, batcher, a.budget * 4)
+        rec["test"] = task.score(task.test_y, out)
+        rec["test_out"] = out.round(5).tolist()
+    del net, opt, best_state
+    torch.cuda.empty_cache()
+    return rec
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--tasks", default="sa,old,nhp,sts")
+    ap.add_argument("--heads", required=True, help=f"comma list of: {' '.join(HEADS)}")
+    ap.add_argument("--runs", default="0-4", help="dev splits, e.g. 0-4 or 0,2")
+    ap.add_argument("--seed", type=int, default=777)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--budget", type=int, default=8192, help="padded tokens per training group")
+    ap.add_argument("--eval0", action="store_true", help="also score dev before training (recorded in the curve)")
+    ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
+    a = ap.parse_args()
+    a.model_name = os.path.basename(os.path.normpath(a.model))
+    runs = [r for part in a.runs.split(",") for r in
+            (range(int(part.split("-")[0]), int(part.split("-")[1]) + 1) if "-" in part else [int(part)])]
+    path = os.path.join(ROOT, a.model)
+    tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
+    R.check_framing(tok, path)
+    encoder0 = AutoModel.from_pretrained(path, add_pooling_layer=False)
+    done = set()
+    if os.path.isfile(a.out):
+        with open(a.out) as f:
+            done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")) for r in map(json.loads, f)}
+    for t in a.tasks.split(","):
+        task = Task(t, tok, a.test)
+        for run in runs:
+            for h in a.heads.split(","):
+                if (a.model_name, t, h, run, a.seed) in done:
+                    continue
+                rec = train_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, a.seed, a)
+                with open(a.out, "a") as f:                                  # one line per run, flushed at once
+                    f.write(json.dumps(rec) + "\n")
+                print(f"{t} {h:12s} run {run} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"
+                      + (f" start {100 * rec['curve'][0][1]:.2f}" if a.eval0 else "")
+                      + f" head {rec['head_params']:,} {rec['min']} min", flush=True)
+
+
+if __name__ == "__main__":
+    main()
