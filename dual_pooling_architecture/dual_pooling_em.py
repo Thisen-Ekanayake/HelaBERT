@@ -61,8 +61,9 @@ EM_VARIANTS = {
 
 # ---------------------------------------------------------------- closed-form classifier
 
-def standardise(X: torch.Tensor):
-    mu, sd = X.mean(0), X.std(0)
+def standardise(X: torch.Tensor, block: int = 4096):
+    """Mean and standard deviation of every column, in double precision, block by block."""
+    mu, sd = (torch.cat(v) for v in zip(*((x.double().mean(0), x.double().std(0)) for x in X.split(block, 1))))
     return mu, torch.where(sd > 1e-6, sd, torch.ones_like(sd))
 
 
@@ -142,8 +143,10 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
         return out
     f = e / (e + lam)
     E = (T - U @ (f[:, None] * UT) - t0) / (1 - (U2 @ f + 1 / n).clamp(max=1 - 1e-6)[:, None])
-    G = (U / (e + lam)) @ (U.T @ Z)
-    return *out, (E.float(), (a * G / sd).float())
+    G, Ue = torch.empty(n, Z.shape[1], device=Z.device), U / (e + lam)
+    for c in torch.arange(Z.shape[1], device=Z.device).split(4096):         # block by block: a double copy of Z can be gigabytes
+        G[:, c] = (Ue @ (U.T @ Z[:, c]) * (a / sd[c])).float()
+    return *out, (E.float(), G)
 
 
 # ---------------------------------------------------------------- the start and the fine-tuned model in one model
@@ -310,7 +313,7 @@ class EMDualPoolingHead(nn.Module):
                 Wr, off, unit = both(best[4] / best[3].float(), 0), self.n_mean, {}
                 if honest:
                     E, G = best[8]
-                    E, G, own = both(E, 1), G / best[3].float(), {}
+                    E, G, own = both(E, 1), G.div_(best[3].float()), {}
                     E = E - (E.sum(1, keepdim=True) - E) / (self.K - 1)
                 for j in self.query:
                     d = self.dims[int(j)]
@@ -326,7 +329,7 @@ class EMDualPoolingHead(nn.Module):
                     self.query[j].copy_(k * unit[j])
                 X = passes(lambda h, ma, mb, rows: self.features(h, ma, mb, own=None if own is None else {
                     j: (k * e[rows], ratio[rows], g[rows]) for j, (e, ratio, g) in own.items()}), len(self.mu))
-                mu, sd = standardise(X.double())
+                mu, sd = standardise(X)
                 X.sub_(mu.float()).div_(sd.float())
                 W, b, info, *down = ridge_loo(X, y, self.C, one_se=self.one_se, downdate=honest and r + 1 < rounds)
                 self.info[f"loo_round{r + 1}_sharp{k}"] = info["loo_loss"]

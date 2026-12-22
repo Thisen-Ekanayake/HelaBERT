@@ -212,8 +212,10 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     seed_all(seed)
     net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
     batcher = Batcher(tok)
+    torch.cuda.reset_peak_memory_stats()
     if getattr(net.head, "warm", False):                                    # closed-form start: train part only
         net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 2)
+    start_gb = round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)
     start = {k: p.detach().clone() for k, p in net.head.named_parameters() if p.dim() == 2}
     seed_all(seed)
     order = torch.Generator().manual_seed(seed)                            # the same batches for every head
@@ -262,7 +264,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             net.head.info.update(train_loss=loss(z, yt), dev_loss=loss(torch.tensor(z0), torch.tensor(dev_y)))
             return {"model": a.model_name, "task": name, "head": head_name, "run": run, "seed": seed, "dev": best,
                     "step": 0, "last": best, "curve": curve, "steps": 0, "min": round((time.time() - t0) / 60, 2),
-                    "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report()}
+                    "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report(), "start_gb": start_gb}
         best = None
     net.train()
     refits = {int(e) for e in getattr(a, "refit", "").split(",") if e} if getattr(net.head, "warm", False) else set()
@@ -299,7 +301,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     rec = {"model": a.model_name, "task": name, "head": head_label, "run": run, "seed": seed, "dev": best,
            "step": best_step, "last": curve[-1][1], "curve": curve, "steps": total,
            "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2),
-           **({"refit": refitted} if refitted else {})}
+           "start_gb": start_gb, **({"refit": refitted} if refitted else {})}
     # how far each head matrix moved from its start: [cosine with the start, largest change of an entry, rms of the start]
     rec["head_move"] = {k: [round(v, 6) for v in (F.cosine_similarity(p.flatten(), start[k].flatten(), dim=0).item(),
                                                   (p - start[k]).abs().max().item(), start[k].square().mean().sqrt().item())]
