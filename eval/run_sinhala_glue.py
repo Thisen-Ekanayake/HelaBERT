@@ -42,6 +42,9 @@ before. With --head:
     (dual_pooling_architecture/dual_pooling_head.py, VARIANTS), whose head starts from manual_seed alone.
   - The RNG is re-seeded with manual_seed right before training, so every head sees the same data order.
   - --head-lr gives the head's parameters (for P: pooler and classifier) their own peak learning rate.
+  - V3 and its ablations (dual_pooling_em.py, EM_VARIANTS) start from a closed-form fit instead of random numbers: before
+    training, the encoder goes over the run's own train rows (never dev or test) and the head's attention queries and
+    classifier are solved for, with penalties chosen by leave-one-out. The fit is recorded under "start" of the run.
   - For A-J, the best checkpoint also gets per-example diagnostics on the test set (alpha entropy, |W_q c| / |w|,
     each view's logit contribution), saved in run<i>/test_predictions.json and summarised in results.json.
 
@@ -92,9 +95,10 @@ from sinhala_glue.tasks.semantic_textual_similarity.evaluation import pearson_co
 from sinhala_glue.tasks.sentiment_analysis.evaluation import macro_f1, weighted_f1  # noqa: E402
 from sinhala_glue.text_classification.text_classification_model import TextClassificationModel  # noqa: E402
 from sinhala_glue.token_classification.token_classification_model import TokenClassificationModel  # noqa: E402
+from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier  # noqa: E402
 from dual_pooling_head import VARIANTS, DualPoolingClassifier, pool_stats  # noqa: E402
 
-HEADS = ["P"] + list(VARIANTS)
+HEADS = ["P"] + list(VARIANTS) + list(EM_VARIANTS)
 
 DATA = os.path.join(ROOT, "data/sinhala-glue")
 TASKS = ["sa", "old", "nhp", "sts", "ner", "otd"]
@@ -295,10 +299,24 @@ def head_param_names(model, head):
     return [n for n in names if n.startswith("head.")]
 
 
-def set_head(model, a, num_labels):
-    """Puts head a.head on a harness model before training and returns its number of parameters."""
-    seed = model.args.manual_seed
-    if a.head != "P":
+def set_head(model, a, num_labels, train, labels_list):
+    """Puts head a.head on a harness model before training. Returns what to record for the run: the head's number of
+    parameters and, for the EM_VARIANTS, their closed-form start on the train rows (a frame with text_a, text_b or text,
+    and labels)."""
+    seed, extra = model.args.manual_seed, {}
+    if a.head in EM_VARIANTS:
+        seed_all(seed)
+        pair = "text_a" in train.columns
+        model.model = EMDualPoolingClassifier.from_pretrained(a.model, num_labels=num_labels, pair=pair,
+                                                              tokenizer=model.tokenizer, **EM_VARIANTS[a.head])
+        model.model.to(model.device)
+        texts = [train[c].astype(str).tolist() for c in (("text_a", "text_b") if pair else ("text",))]
+        ids = model.tokenizer(*texts, truncation=True, max_length=model.args.max_seq_length)["input_ids"]
+        y = [labels_list.index(v) if labels_list else v for v in train["labels"]]
+        t0 = time.time()
+        extra["start"] = model.model.fit_start(ids, y, model.tokenizer.pad_token_id)
+        extra["start"]["seconds"] = round(time.time() - t0, 1)
+    elif a.head != "P":
         seed_all(seed)  # the head's initial values depend on manual_seed alone
         model.model = DualPoolingClassifier.from_pretrained(a.model, num_labels=num_labels, tokenizer=model.tokenizer,
                                                             **VARIANTS[a.head])
@@ -308,7 +326,7 @@ def set_head(model, a, num_labels):
                                                "weight_decay": model.args.weight_decay}]
     seed_all(seed)  # the same data order for every head
     params = dict(model.model.named_parameters())
-    return sum(params[n].numel() for n in names)
+    return {"n_head_params": sum(params[n].numel() for n in names), **extra}
 
 
 def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_examples=512):
@@ -568,7 +586,7 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
                                         trust_remote_code=True)
         check_framing(model.tokenizer, a.model, log=first)
         if a.head:
-            extra["n_head_params"] = set_head(model, a, num_labels)
+            extra.update(set_head(model, a, num_labels, temp_train, labels_list))
             if first:
                 print(f"   head {a.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
                       f", head lr {a.head_lr or args.learning_rate}", flush=True)
@@ -579,7 +597,8 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
                                        use_cuda=cuda, trust_remote_code=True)
         check_framing(best.tokenizer, args.best_model_dir)
         if a.head and a.head != "P":  # the harness reloads its own head class; put the trained one back
-            best.model = DualPoolingClassifier.from_pretrained(args.best_model_dir)
+            best.model = (EMDualPoolingClassifier if a.head in EM_VARIANTS else
+                          DualPoolingClassifier).from_pretrained(args.best_model_dir)
         preds, _ = best.predict(to_predict)
         preds = [p.item() if hasattr(p, "item") else p for p in preds]
         if kind == "reg":
@@ -588,7 +607,7 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         else:
             scores = {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
         dump = {"pred": preds}
-        if a.head and a.head != "P":
+        if a.head in VARIANTS:
             extra["diagnostics"], dump["diag"] = diagnose(best, to_predict, preds, kind, labels_list)
 
     progress = pd.read_csv(os.path.join(out_dir, "training_progress_scores.csv"))
@@ -634,7 +653,8 @@ def main():
     ap.add_argument("--resume", action="store_true", help="after a crash: keep the runs a task folder's results.json "
                                                           "lists as finished and go on from the next run")
     ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
-                                                  "+ linear), A-J = dual pooling variants (VARIANTS)")
+                                                  "+ linear), A-J = dual pooling variants (VARIANTS), V3... = dual "
+                                                  "pooling with the closed-form start (EM_VARIANTS)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
     ap.add_argument("--restart-below", metavar="X | const+M",

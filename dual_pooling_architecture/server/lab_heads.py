@@ -10,6 +10,8 @@ Baselines, as in dual_pooling_head.py / the harness:
 import torch
 from torch import nn
 
+from dual_pooling_em import EMDualPoolingHead, mean_pool, ridge_loo, soft_match
+from dual_pooling_em import standardise as _standardise
 from dual_pooling_head import VARIANTS, DualPoolingHead
 
 
@@ -39,11 +41,6 @@ class Pooler(nn.Module):
 
     def forward(self, h, ma, mb):
         return self.out(self.drop(torch.tanh(self.dense(h[:, 0]))))
-
-
-def mean_pool(h, m):
-    w = m.unsqueeze(-1).float()
-    return (h.float() * w).sum(1) / w.sum(1).clamp(min=1)
 
 
 class Scorer(nn.Module):
@@ -119,71 +116,6 @@ class Seg(nn.Module):
 
 # ---------------------------------------------------------------- closed-form start of a linear classifier
 
-def _standardise(X):
-    mu, sd = X.mean(0), X.std(0)
-    return mu, torch.where(sd > 1e-6, sd, torch.ones_like(sd))
-
-
-@torch.no_grad()
-def ridge_loo(X, y, C, grid=tuple(10.0 ** (k / 2) for k in range(-4, 11))):
-    """Closed-form linear classifier (C >= 2) or regressor (C = 1) on features X (n, D): returns W (C, D), b (C), info.
-
-    Least squares on one-hot targets T (its solution spans the LDA directions) with an L2 penalty lam. The
-    leave-one-out scores are exact and need one eigendecomposition: with the hat matrix H(lam), intercept included,
-    s_i^loo = (s_i - H_ii t_i) / (1 - H_ii), i.e. the intercept is refitted without row i as well. (With a centring kept
-    fixed, the centred rows sum to zero, so for D > n the other rows would give row i's label away.) lam is the one
-    with the lowest leave-one-out loss: squared error, or for classes the log loss after a calibration logits =
-    a s^loo + b with one slope a > 0 and C biases (a free sign could exploit that a class mean without row i is
-    anti-correlated with row i's label). So nothing is tuned by hand, and only the rows given (the train part) are used."""
-    X, n = X.double(), len(X)
-    T = (torch.nn.functional.one_hot(y, C) if C > 1 else y[:, None]).double()
-    mu, sd = _standardise(X)
-    Z, t0 = (X - mu) / sd, T.mean(0)
-    if Z.shape[1] <= n:
-        e, V = torch.linalg.eigh(Z.T @ Z)
-        U = Z @ V / e.clamp(min=1e-9).sqrt()
-    else:
-        e, U = torch.linalg.eigh(Z @ Z.T)
-        V = Z.T @ U / e.clamp(min=1e-9).sqrt()
-    keep = e > e.max() * 1e-10
-    e, U, V = e[keep], U[:, keep], V[:, keep]
-    UT, U2, best = U.T @ (T - t0), U ** 2, None
-    for lam in grid:
-        lam = lam * Z.shape[1]                                              # per feature, so the grid is width-free
-        f = e / (e + lam)
-        S, h = U @ (f[:, None] * UT) + t0, (U2 @ f + 1 / n).clamp(max=1 - 1e-6)[:, None]
-        loo = (S - h * T) / (1 - h)
-        if C == 1:
-            loss, a, b = ((loo - T) ** 2).mean().item(), 1.0, torch.zeros(1).to(T)
-        else:
-            loss, a, b = _calibrate(loo, y)
-        if best is None or loss < best[0]:
-            best = (loss, lam, a, b)
-    loss, lam, a, b = best
-    W = (V @ ((e.sqrt() / (e + lam))[:, None] * UT)).T                       # (C, D) on standardised features
-    W_raw = a * W / sd
-    return W_raw.float(), (a * t0 + b - W_raw @ mu).float(), {"loo_loss": loss, "lam": lam, "slope": float(a)}
-
-
-@torch.enable_grad()
-def _calibrate(S, y, steps=100):
-    """argmin over (a > 0, b) of the log loss of a S + b, by L-BFGS on (log a, b)."""
-    scale = S.std().clamp(min=1e-12)
-    S = S / scale
-    th = torch.zeros(1 + S.shape[1], dtype=torch.double, device=S.device, requires_grad=True)
-    opt = torch.optim.LBFGS([th], max_iter=steps, line_search_fn="strong_wolfe")
-    nll = lambda: torch.nn.functional.cross_entropy(th[0].exp() * S + th[1:], y)  # noqa: E731
-
-    def closure():
-        opt.zero_grad()
-        loss = nll()
-        loss.backward()
-        return loss
-    opt.step(closure)
-    with torch.no_grad():
-        return nll().item(), th[0].exp() / scale, th[1:].detach()
-
-
 class Seg2(Seg):
     """Seg with, on top:
     warm     the linear readout starts at the closed-form ridge solution on the pretrained features (ridge_loo)
@@ -255,13 +187,6 @@ class Seg2(Seg):
         return {k: v for k, v in self.info.items()}
 
 
-def soft_match(h, m_other, t):
-    """g_i = sum_j softmax_j(cos(h_i, h_j) / t) h_j over the other segment (B, n, H), and the best cosine (B, n)."""
-    u = nn.functional.normalize(h, dim=-1)
-    s = (u @ u.transpose(1, 2)).masked_fill(~m_other[:, None, :], -1e4)
-    return torch.softmax(s / t, -1) @ h, s.amax(-1)
-
-
 class Align(nn.Module):
     """Segment-aware dual pooling that compares tokens before it pools them ("compare, then pool").
 
@@ -275,22 +200,30 @@ class Align(nn.Module):
     layer   the encoder layer whose states are matched and compared: "last", "emb" (layer 0, lexical), or "both"
     fuse    linear | mlp (tanh, k hidden units) | resid (linear + zero-started tanh layer)
     warm    closed-form start of the linear readout
+    norm    "ln": LayerNorm per block, which rescales every example and so hides how LARGE |h - g| is, i.e. how good the
+            best match is; "std": (f - mu) / sd with one mu, sd per feature, measured on the train part before training
     """
 
     def __init__(self, H, C, pair, cfg, views=("attn", "mean"), relpool=("mean",), pooled=True, t=0.05, layer="last",
-                 fuse="mlp", hidden=None, warm=False, cls=True):
+                 fuse="mlp", hidden=None, warm=False, cls=True, norm="ln"):
         super().__init__()
-        self.views, self.pair, self.t, self.layer, self.warm, self.C = views, pair, t, layer, warm, C
+        self.std = norm == "std"
+        self.views, self.pair, self.t, self.layer, self.warm, self.C = views, pair, t, layer, warm or self.std, C
+        self.fit = warm
         self.relpool, self.pooled, self.cls = relpool if pair else (), pooled or not pair, cls
         self.rel_layers = {"last": (-1,), "emb": (0,), "both": (0, -1)}[layer]
         self.needs_layers, self.info = pair and 0 in self.rel_layers, {}
         if "attn" in views:
             self.score = Scorer(H, H // 4)
         n = (2 if pair else 1) * len(views) * self.pooled
-        self.norm = nn.ModuleDict({v: nn.LayerNorm(H) for v in views}) if self.pooled else None
-        self.norm_r = nn.ModuleDict({f"{v}_{k}_{'emb' if l == 0 else 'last'}": nn.LayerNorm(H) for l in self.rel_layers
+        layer_norm = (lambda H: nn.Identity()) if self.std else nn.LayerNorm
+        self.norm = nn.ModuleDict({v: layer_norm(H) for v in views}) if self.pooled else None
+        self.norm_r = nn.ModuleDict({f"{v}_{k}_{'emb' if l == 0 else 'last'}": layer_norm(H) for l in self.rel_layers
                                      for v in self.relpool for k in ("diff", "prod")})
         D = H * (cls + n + 4 * len(self.relpool) * len(self.rel_layers))
+        if self.std:
+            self.register_buffer("mu", torch.zeros(D))
+            self.register_buffer("sd", torch.ones(D))
         self.drop = nn.Dropout(cfg.hidden_dropout_prob)
         k, self.fuse = hidden or H, fuse
         if fuse in ("linear", "resid"):
@@ -318,7 +251,10 @@ class Align(nn.Module):
                     for v in self.relpool:
                         blocks += [self.norm_r[f"{v}_diff_{tag}"](pool[v]((x - g).abs(), m)),
                                    self.norm_r[f"{v}_prod_{tag}"](pool[v](x * g, m))]
-        return torch.cat([b.to(h.dtype) for b in blocks], -1)
+            f = torch.cat([b.float() for b in blocks], -1)
+            if self.std:
+                f = (f - self.mu) / self.sd                                     # in fp32: mu can be large next to sd
+        return f.to(h.dtype)
 
     def readout(self, f):
         z = self.out(f) if self.fuse != "mlp" else 0
@@ -340,9 +276,39 @@ class Align(nn.Module):
             if X is None:
                 X = torch.empty(len(ids), f.shape[1], device=f.device)
             X[torch.tensor(g, device=f.device)] = f
-        W, b, self.info = ridge_loo(X, torch.tensor(y, device=X.device), self.C)
-        self.out.weight.copy_(W)
-        self.out.bias.copy_(b)
+        if self.std:
+            mu, sd = _standardise(X.double())
+            self.mu.copy_(mu.squeeze())
+            self.sd.copy_(sd.squeeze())
+            X = (X - self.mu) / self.sd
+        if self.fit:
+            W, b, self.info = ridge_loo(X, torch.tensor(y, device=X.device), self.C)
+            self.out.weight.copy_(W)
+            self.out.bias.copy_(b)
+
+    def report(self):
+        return dict(self.info)
+
+
+class EM(EMDualPoolingHead):
+    """dual_pooling_em.py's head, with the lab's interface."""
+    warm = True
+
+    def __init__(self, H, C, pair, cfg, **kw):
+        super().__init__(H, C, pair, dropout=cfg.hidden_dropout_prob, **kw)
+
+    def warm_start(self, net, ids, y, batcher, task, budget):
+        from lab import groups
+        net.eval()
+        dev, G = self.mu.device, groups([len(v) for v in ids], budget)
+
+        def batches():
+            for g in G:
+                x, mask, ma, mb = batcher([ids[i] for i in g])
+                with torch.autocast("cuda", dtype=torch.float16):
+                    o = net.encoder(input_ids=x, attention_mask=mask, output_hidden_states=self.needs_layers)
+                yield o.hidden_states if self.needs_layers else o.last_hidden_state, ma, mb, torch.tensor(g, device=dev)
+        self.fit_start(batches, torch.tensor(y, device=dev))
 
     def report(self):
         return dict(self.info)
@@ -374,9 +340,34 @@ HEADS = {
     "T_warm": (Align, dict(fuse="linear", warm=True)),
     "T_wr": (Align, dict(fuse="resid", warm=True)),
     "TB_warm": (Align, dict(fuse="linear", warm=True, layer="both")),
+    # one mean and scale per feature instead of LayerNorm
+    "TS": (Align, dict(fuse="linear", warm=True, norm="std")),
+    "TBS": (Align, dict(fuse="linear", warm=True, layer="both", norm="std")),
+    "TBS2": (Align, dict(fuse="linear", warm=True, layer="both", norm="std", relpool=("attn", "mean"))),
+    "TBS_cold": (Align, dict(fuse="linear", layer="both", norm="std")),
+    "TBS_wr": (Align, dict(fuse="resid", warm=True, layer="both", norm="std")),
+    # one closed-form EM round: the mean view's class directions set the attention, then the readout is refitted
+    "EM": (EM, dict()),
+    "EM_tok": (EM, dict(em_rel=False)),                 # attention view on the token states only
+    "EM_rel": (EM, dict(em_tok=False)),                 # attention view on the token relations only
+    "EM_none": (EM, dict(em_tok=False, em_rel=False)),  # mean views only
+    "EM_rand": (EM, dict(rand_q=True)),                 # control: attention with random directions
+    "EM_norel": (EM, dict(rel=())),                     # no relation streams
+    "EM_last": (EM, dict(rel=("last",))),
+    "EM_loo": (EM, dict(sharp="loo")),
+    "EM2": (EM, dict(rounds=2)),
+    "EM2s": (EM, dict(rounds=2, one_se=True)),
+    "EM_none_s": (EM, dict(em_tok=False, em_rel=False, one_se=True)),
+    "EM3_loo": (EM, dict(rounds=3, sharp="loo")),
+    "EM_cold": (EM, dict(cold=True)),                   # control: closed-form attention, random classifier
 }
 
 
 def build_head(name, H, C, pair, cfg):
-    cls, kw = HEADS[name]
-    return cls(H, C, pair, cfg, **kw)
+    """"<head>@<m>" is the same head with m times the learning rate for the head's parameters."""
+    key, _, mult = name.partition("@")
+    cls, kw = HEADS[key]
+    head = cls(H, C, pair, cfg, **kw)
+    if mult:
+        head.lr_mult = float(mult)
+    return head

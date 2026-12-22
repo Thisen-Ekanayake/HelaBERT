@@ -169,7 +169,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
     batcher = Batcher(tok)
     if getattr(net.head, "warm", False):                                    # closed-form start: train part only
-        net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 4)
+        net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 2)
+    start = {k: p.detach().clone() for k, p in net.head.named_parameters() if p.dim() == 2}
     seed_all(seed)
     order = torch.Generator().manual_seed(seed)                            # the same batches for every head
     steps_epoch = math.ceil(len(tr) / 8) // 4                              # as the harness counts (8 x 4)
@@ -193,8 +194,16 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
                 best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
         net.train()
 
-    if a.eval0:
+    if a.eval0 or a.start_only:
         evaluate()
+        if a.start_only:                                                    # the closed-form start alone, no training
+            sub = tr[:1024]
+            z = torch.tensor(predict(net, [task.ids[i] for i in sub], batcher, a.budget * 4))
+            yt = torch.tensor(task.y[sub])
+            net.head.info["train_loss"] = (F.mse_loss(z[:, 0], yt.float()) if task.reg else F.cross_entropy(z, yt)).item()
+            return {"model": a.model_name, "task": task.name, "head": head_name, "run": run, "seed": seed, "dev": best,
+                    "step": 0, "last": best, "curve": curve, "steps": 0, "min": round((time.time() - t0) / 60, 2),
+                    "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report()}
         best = None
     net.train()
     for _ in range(EPOCHS):
@@ -220,6 +229,10 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     rec = {"model": a.model_name, "task": task.name, "head": head_name, "run": run, "seed": seed, "dev": best,
            "step": best_step, "last": curve[-1][1], "curve": curve, "steps": total,
            "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2)}
+    # how far each head matrix moved from its start: [cosine with the start, largest change of an entry, rms of the start]
+    rec["head_move"] = {k: [round(v, 6) for v in (F.cosine_similarity(p.flatten(), start[k].flatten(), dim=0).item(),
+                                                  (p - start[k]).abs().max().item(), start[k].square().mean().sqrt().item())]
+                        for k, p in net.head.named_parameters() if k in start}
     if hasattr(net.head, "report"):
         rec["head_info"] = net.head.report()
     if a.test:
@@ -242,6 +255,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--budget", type=int, default=8192, help="padded tokens per training group")
     ap.add_argument("--eval0", action="store_true", help="also score dev before training (recorded in the curve)")
+    ap.add_argument("--start-only", action="store_true", help="score the closed-form start on dev and do not train")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
