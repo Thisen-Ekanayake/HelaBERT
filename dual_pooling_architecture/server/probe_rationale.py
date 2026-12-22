@@ -2,7 +2,8 @@
 """Does the attention view look where people see the evidence? SOLD marks the offensive words of a tweet (rationales), which no
 head is trained on. For the offensive dev tweets with both marked and unmarked words: the ROC AUC of the attention weights
 against the marked words (a word's weight = the largest of its sub-tokens), averaged over tweets; 0.5 = no relation.
-Heads: F (v2.1) and an EM head, at the start and after fine-tuning. For the EM head, the attention of the class OFF."""
+Heads: V1 (as published), F (v2.1) and EM heads (V3), at the start (random heads: mean of 10 initialisations) and after fine-tuning.
+For an EM head, the attention of the class OFF."""
 import argparse
 import ast
 import copy
@@ -21,7 +22,7 @@ from lab_heads import build_head  # noqa: E402
 logging.set_verbosity_error()
 ap = argparse.ArgumentParser()
 ap.add_argument("--model", required=True)
-ap.add_argument("--heads", default="F,EM2s")
+ap.add_argument("--heads", default="V1,F,V3")
 ap.add_argument("--runs", type=int, default=3)
 ap.add_argument("--budget", type=int, default=8192)
 a = ap.parse_args()
@@ -62,6 +63,9 @@ def auc(net, data):
             h = net.encoder(input_ids=x, attention_mask=mask).last_hidden_state
         if hasattr(net.head, "query"):
             al = net.head.features(h, ma, mb, return_alpha=True)[1]["0"][:, 1]                      # class OFF
+        elif hasattr(net.head, "W_token"):                                                         # the published head's softmax weights
+            s1 = net.head.v(torch.tanh(net.head.W_cls(h[:, :1]) + net.head.W_token(h))).squeeze(-1).float() / h.shape[-1] ** 0.5
+            al = torch.softmax(s1.masked_fill(~(ma | mb), -1e4), -1)
         else:
             al = net.head.head(h, ma | mb)[1]
         al = al.float().cpu().numpy()
@@ -79,7 +83,14 @@ for r in range(a.runs):
         net = Net(copy.deepcopy(enc), build_head(head, H, t.n_labels, t.pair, enc.config)).cuda()
         if getattr(net.head, "warm", False):
             net.head.warm_start(net, [t.ids[i] for i in tr], t.y[tr], batcher, t, a.budget * 2)
-        a0, n = auc(net, data)
+            a0, n = auc(net, data)
+        else:
+            a0, many = 0.0, 10
+            for k in range(many):
+                seed_all(777 + k)
+                net.head = build_head(head, H, t.n_labels, t.pair, enc.config).cuda()
+                v, n = auc(net, data)
+                a0 += v / many
         del net
         rec = train_run(enc, H, tok, t, head, r, 777, a)
         a1, _ = auc(rec["net"], data)
