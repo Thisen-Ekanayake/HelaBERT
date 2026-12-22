@@ -397,6 +397,13 @@ HEADS = {
     "EM_loo": (EM, dict(sharp="loo")),
     "EM2": (EM, dict(rounds=2)),
     "EM2s": (EM, dict(rounds=2, one_se=True)),
+    "EM2h": (EM, dict(rounds=2, one_se=True, honest=True)),         # queries without the row's own label
+    # the head is solved and not trained; h: honest queries; L: every train row meets the head fitted without it
+    "Z": (EM, dict(rounds=2, one_se=True, freeze=True)),
+    "Zh": (EM, dict(rounds=2, one_se=True, freeze=True, honest=True)),
+    "ZL": (EM, dict(rounds=2, one_se=True, freeze=True, honest=True, loo_train=True)),
+    "Zm": (EM, dict(one_se=True, freeze=True, em_tok=False, em_rel=False)),                         # mean views only
+    "ZmL": (EM, dict(one_se=True, freeze=True, em_tok=False, em_rel=False, honest=True, loo_train=True)),
     # EM2s with token streams at more depths (0 = embeddings, 1 = last layer)
     "L_mid": (EM, dict(rounds=2, one_se=True, tok=(0.5, "last"))),
     "L_emb": (EM, dict(rounds=2, one_se=True, tok=("emb", "last"))),

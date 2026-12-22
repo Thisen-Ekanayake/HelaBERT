@@ -250,19 +250,23 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         if avg and step and (epoch_end or a.avg == "all"):
             avg.evaluate(step, lambda: task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4)))
         net.train()
+        return z
 
     if a.eval0 or a.start_only:
-        evaluate()
+        z0 = evaluate()
         if a.start_only:                                                    # the closed-form start alone, no training
             sub = tr[:1024]
             z = torch.tensor(predict(net, [task.ids[i] for i in sub], batcher, a.budget * 4))
             yt = torch.tensor(task.y[sub])
-            net.head.info["train_loss"] = (F.mse_loss(z[:, 0], yt.float()) if task.reg else F.cross_entropy(z, yt)).item()
+            loss = lambda z, y: (F.mse_loss(z[:, 0], y.float()) if task.reg else F.cross_entropy(z, y)).item()      # noqa: E731
+            net.head.info.update(train_loss=loss(z, yt), dev_loss=loss(torch.tensor(z0), torch.tensor(dev_y)))
             return {"model": a.model_name, "task": name, "head": head_name, "run": run, "seed": seed, "dev": best,
                     "step": 0, "last": best, "curve": curve, "steps": 0, "min": round((time.time() - t0) / 60, 2),
                     "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report()}
         best = None
     net.train()
+    pos = np.full(len(task.ids), -1)                                        # place of a row in the list the start was fitted on
+    pos[tr] = np.arange(len(tr))
     refits = {int(e) for e in getattr(a, "refit", "").split(",") if e} if getattr(net.head, "warm", False) else set()
     refitted = []
     for ep in range(epochs):
@@ -271,6 +275,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             idx = perm[s * BATCH:(s + 1) * BATCH]
             for g in groups([len(task.ids[i]) for i in idx], a.budget):
                 y = torch.tensor(task.y[idx[g]], device="cuda")
+                if getattr(net.head, "loo_train", False):
+                    net.head.rows = torch.tensor(pos[idx[g]], device="cuda")
                 with torch.autocast("cuda", dtype=torch.float16):
                     z = net(*batcher([task.ids[i] for i in idx[g]]))
                     loss = loss_of(z, y, task, len(idx))

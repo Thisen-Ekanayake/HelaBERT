@@ -87,7 +87,7 @@ def _calibrate(S: torch.Tensor, y: torch.Tensor, steps: int = 100):
 
 @torch.no_grad()
 def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 2) for k in range(-4, 11)),
-              one_se: bool = False):
+              one_se: bool = False, downdate: bool = False):
     """Closed-form linear classifier (C >= 2) or regressor (C = 1) on features X (n, D): W (C, D), b (C), info.
 
     Least squares on one-hot targets T (its solution spans the LDA directions) with an L2 penalty lam. The leave-one-out
@@ -100,7 +100,10 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
 
     The residuals on the rows themselves are (1 - H_ii) times the leave-one-out ones, so a fit with a high leverage leaves
     the encoder little to learn from. one_se takes the largest lam whose leave-one-out loss is within one standard error
-    of the lowest (the usual one-standard-error rule): as good as can be told, and with a lower leverage."""
+    of the lowest (the usual one-standard-error rule): as good as can be told, and with a lower leverage.
+
+    downdate: also return E (n, C) and G (n, D): the weights fitted without row i are exactly W - E_i G_i' (same penalty and
+    slope), from (A - z z')^-1 = A^-1 + A^-1 z z' A^-1 / (1 - z' A^-1 z)."""
     Z, n = X.double(), len(X)                                               # one copy, standardised in place: D can be 40,000
     T = (F.one_hot(y, C) if C > 1 else y[:, None]).double()
     mu, sd = standardise(Z)
@@ -132,8 +135,13 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
     a, b = (v.to(T) if torch.is_tensor(v) else v for v in (a, b))
     W = (Z.T @ (U @ (UT / (e + lam)[:, None]))).T                            # (C, D) on standardised features
     W_raw = a * W / sd
-    return W_raw.float(), (a * t0 + b - W_raw @ mu).float(), {"loo_loss": loss, "lam": lam, "slope": float(a),
-                                                              "leverage": lev}
+    out = W_raw.float(), (a * t0 + b - W_raw @ mu).float(), {"loo_loss": loss, "lam": lam, "slope": float(a), "leverage": lev}
+    if not downdate:
+        return out
+    f = e / (e + lam)
+    E = (T - U @ (f[:, None] * UT) - t0) / (1 - (U2 @ f + 1 / n).clamp(max=1 - 1e-6)[:, None])
+    G = (U / (e + lam)) @ (U.T @ Z)
+    return *out, (E.float(), (a * G / sd).float())
 
 
 # ---------------------------------------------------------------- the start and the fine-tuned model in one model
@@ -191,11 +199,12 @@ class EMDualPoolingHead(nn.Module):
     def __init__(self, hidden_size: int, num_labels: int, pair: bool, dropout: float = 0.1,
                  tok=True, rel: Sequence = ("emb", "last"), t: float = 0.05, sharp=1.0, rounds: int = 1,
                  em_tok: bool = True, em_rel: bool = True, cls: bool = True, rand_q: bool = False, cold: bool = False,
-                 one_se: bool = False):
+                 one_se: bool = False, honest: bool = False, freeze: bool = False, loo_train: bool = False):
         super().__init__()
+        self.freeze, self.loo_train, self.rows, self.left_out = freeze, loo_train, None, None
         H, C = hidden_size, num_labels
         self.C, self.K, self.t, self.sharp, self.rounds, self.info = C, max(C, 2), t, sharp, rounds, {}
-        self.pair, self.cls, self.rand_q, self.cold, self.one_se = pair, cls, rand_q, cold, one_se
+        self.pair, self.cls, self.rand_q, self.cold, self.one_se, self.honest = pair, cls, rand_q, cold, one_se, honest
         self.tok, self.rel = ([LAYERS.get(d, d) for d in x] for x in          # depths of the token and relation streams
                               (("last",) * tok if isinstance(tok, bool) else tok, rel if pair else ()))
         self.needs_layers = any(d != 1.0 for d in self.tok + self.rel)
@@ -222,44 +231,63 @@ class EMDualPoolingHead(nn.Module):
                 out.append((torch.cat([(x - g).abs(), x * g], -1), m))
         return h[:, 0], out
 
-    def features(self, hidden, ma, mb, attend: bool = True, return_alpha: bool = False):
-        """f before standardisation (B, D); with return_alpha also {stream: alpha (B, K, n)}."""
+    def features(self, hidden, ma, mb, attend: bool = True, return_alpha: bool = False, own=None):
+        """f before standardisation (B, D); with return_alpha also {stream: alpha (B, K, n)}. own: {stream: (e, ratio, g)} of
+        the batch's rows, to score the tokens of row i with the query fitted without row i, ratio_i q - e_i g_i."""
         c, st = self.streams(hidden, ma, mb)
         means, alphas = [mean_pool(X, m) for X, m in st], {}
         f = ([c] if self.cls else []) + means
         for j in self.query if attend else ():
             (X, m), p = st[int(j)], means[int(j)]
             s = ((X - p[:, None]) @ self.query[j].float().T).transpose(1, 2)                       # (B, K, n)
+            if own is not None:
+                e, ratio, g = own[j]
+                s = ratio[:, :, None] * s - e[:, :, None] * (g @ (X - p[:, None]).transpose(1, 2))
             alphas[j] = torch.softmax(s.masked_fill(~m[:, None], -1e9), -1) * m[:, None]
             f.append((alphas[j] @ X).flatten(1))
         return (torch.cat(f, -1), alphas) if return_alpha else torch.cat(f, -1)
 
     def forward(self, hidden, ma, mb):
         with torch.autocast("cuda", enabled=False):                         # fp32: a mean can be large next to its sd
-            f = (self.features(hidden, ma, mb) - self.mu) / self.sd
-        return self.out(self.drop(f))
+            if self.rows is None or not self.training:
+                return self.out(self.drop((self.features(hidden, ma, mb) - self.mu) / self.sd))
+            # loo_train: every train row meets the head that was fitted without it
+            own, E, G, a_n = self.left_out
+            r = self.rows
+            f = self.features(hidden, ma, mb, own={j: (e[r], ratio[r], g[r]) for j, (e, ratio, g) in own.items()})
+            f = self.drop((f - self.mu) / self.sd)
+            return self.out(f) - E[r] * ((G[r] * f).sum(-1, keepdim=True) + a_n)
 
     @staticmethod
-    def unit(q, cov):
-        """q scaled so that the token scores q . (X_i - m) have standard deviation 1."""
-        return q / torch.einsum("kd,de,ke->k", q, cov[0] / cov[1], q).clamp(min=1e-20).sqrt()[:, None]
+    def unit(q, cov, E=None, G=None):
+        """q scaled so that the token scores q . (X_i - m) have standard deviation 1. With the downdate E (n, K), G (n, K or 1, d)
+        also what features() needs to use, for row i, the query q_k - E_ik G_ik scaled in the same way: (e, ratio, g)."""
+        S = cov[0] / cov[1]
+        Sq = q @ S
+        var = (Sq * q).sum(-1).clamp(min=1e-20)
+        if E is None:
+            return q / var.sqrt()[:, None], None
+        sd = (var - 2 * E * (G * Sq).sum(-1) + E ** 2 * ((G @ S) * G).sum(-1)).clamp(min=1e-20).sqrt()
+        return q / var.sqrt()[:, None], (E / sd, var.sqrt() / sd, G)
 
     @torch.no_grad()
     def fit_start(self, batches: Callable[[], Iterable], y: torch.Tensor):
         """The closed-form start. batches() goes over the train rows once and yields (hidden, mask_a, mask_b, row
         indices), with the encoder in eval mode; y holds all labels, on the head's device."""
-        dev = self.mu.device
+        dev, honest = self.mu.device, self.honest and not self.rand_q
 
         def passes(fn, D):
             X = torch.empty(len(y), D, device=dev)
             for hidden, ma, mb, rows in batches():
-                X[rows] = fn(hidden, ma, mb)
+                X[rows] = fn(hidden, ma, mb, rows)
             return X
-        unit, best = {}, None
+        unit, own, best = {}, None, None
+        both = lambda M, dim: torch.cat([M, -M], dim) if self.C == 1 else M                             # noqa: E731
+        rounds = self.rounds if self.query else 1                           # without attention views there is no E-step
         if self.query:
             cov = [[torch.zeros(d, d, device=dev), 0] for d in self.dims]
 
-            def first(hidden, ma, mb):
+            def first(hidden, ma, mb, rows):
                 c, st = self.streams(hidden, ma, mb)
                 means = [mean_pool(X, m) for X, m in st]
                 for j in self.query:                                        # tokens around the mean of their own segment
@@ -268,34 +296,49 @@ class EMDualPoolingHead(nn.Module):
                     cov[int(j)][0] += v.T @ v
                     cov[int(j)][1] += len(v)
                 return torch.cat(([c] if self.cls else []) + means, -1)
-            W, _, info = ridge_loo(passes(first, self.n_mean), y, self.C)
+            W, _, info, *down = ridge_loo(passes(first, self.n_mean), y, self.C, downdate=honest)
             self.info["loo_mean_view"] = info["loo_loss"]
-            W = torch.cat([W, -W]) if self.C == 1 else W - W.mean(0)
+            W = both(W, 0) if self.C == 1 else W - W.mean(0)
             parts = torch.split(W[:, self.n_cls:], self.dims, dim=1)
+            if honest:
+                E, G = down[0]
+                E, G = both(E, 1) if self.C == 1 else E - E.mean(1, keepdim=True), torch.split(G[:, self.n_cls:], self.dims, dim=1)
+                own = {}
             for j in self.query:
                 q = torch.randn_like(parts[int(j)]) if self.rand_q else parts[int(j)]
-                unit[j] = self.unit(q, cov[int(j)])
-        for r in range(self.rounds):
+                unit[j], o = self.unit(q, cov[int(j)], *((E, G[int(j)][:, None]) if honest else ()))
+                if honest:
+                    own[j] = o
+        for r in range(rounds):
             if r:                                                           # E-step from the last fit's attention views
-                Wr = best[4] / best[3].float()
-                Wr, off, unit = torch.cat([Wr, -Wr]) if self.C == 1 else Wr, self.n_mean, {}
+                Wr, off, unit = both(best[4] / best[3].float(), 0), self.n_mean, {}
+                if honest:
+                    E, G = best[8]
+                    E, G, own = both(E, 1), G / best[3].float(), {}
+                    E = E - (E.sum(1, keepdim=True) - E) / (self.K - 1)
                 for j in self.query:
                     d = self.dims[int(j)]
                     B = Wr[:, off:off + self.K * d].reshape(self.K, self.K, d)                     # [class, view a_k, dim]
-                    own = B.diagonal(dim1=0, dim2=1).T
-                    unit[j] = self.unit(own - (B.sum(0) - own) / (self.K - 1), cov[int(j)])
+                    mine = B.diagonal(dim1=0, dim2=1).T
+                    unit[j], o = self.unit(mine - (B.sum(0) - mine) / (self.K - 1), cov[int(j)],
+                                           *((E, G[:, off:off + self.K * d].reshape(-1, self.K, d)) if honest else ()))
+                    if honest:
+                        own[j] = o
                     off += self.K * d
             for k in ((1.0, 2.0, 4.0) if self.sharp == "loo" and self.query else (self.sharp,)):
                 for j in self.query:
                     self.query[j].copy_(k * unit[j])
-                X = passes(self.features, len(self.mu))
+                X = passes(lambda h, ma, mb, rows: self.features(h, ma, mb, own=None if own is None else {
+                    j: (k * e[rows], ratio[rows], g[rows]) for j, (e, ratio, g) in own.items()}), len(self.mu))
                 mu, sd = standardise(X.double())
                 X.sub_(mu.float()).div_(sd.float())
-                W, b, info = ridge_loo(X, y, self.C, one_se=self.one_se)
+                W, b, info, *down = ridge_loo(X, y, self.C, one_se=self.one_se, downdate=honest and (self.loo_train or r + 1 < rounds))
                 self.info[f"loo_round{r + 1}_sharp{k}"] = info["loo_loss"]
                 if best is None or info["loo_loss"] < best[0]:
-                    best = (info["loo_loss"], k, mu, sd, W, b, dict(info, round=r + 1), unit)
-        _, k, mu, sd, W, b, info, unit = best
+                    best = (info["loo_loss"], k, mu, sd, W, b, dict(info, round=r + 1), unit, *down)
+                    if self.loo_train:
+                        self.left_out = ({j: (k * e, ratio, g) for j, (e, ratio, g) in (own or {}).items()}, *down[0], info["slope"] / len(y))
+        _, k, mu, sd, W, b, info, unit, *_ = best
         self.mu.copy_(mu)
         self.sd.copy_(sd)
         for j in self.query:
@@ -303,6 +346,8 @@ class EMDualPoolingHead(nn.Module):
         if not self.cold:                                                   # cold (control): only the queries start fitted
             self.out.weight.copy_(W)
             self.out.bias.copy_(b)
+        for p in self.parameters():
+            p.requires_grad_(not self.freeze)
         self.info.update(info, sharp=k)
         if dev.type == "cuda":
             torch.cuda.empty_cache()
