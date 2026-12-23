@@ -25,7 +25,7 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
-HEADS = [("head_A", "Standard"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
+HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
          ("head_V3norel", "no token relations (pairs)"),

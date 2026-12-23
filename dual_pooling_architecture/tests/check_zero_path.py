@@ -1,4 +1,5 @@
 """Where a classifier that is trained from zero ends up (ablation_plan.md 8.19): on the ridge path. Encoder frozen, train and dev rows of one dev split, small.
+The weights start at zero and the intercept at the best constant prediction (as in V3zerob); --no-intercept: at zero as well (as in V3zero).
   (a) One full-batch Adam step from W = 0 is the sign of the covariances of the features with the label: every feature has one vote.
   (b) How well the votes, the ridge path and the solved head rank the dev rows (STS: Spearman, others: area under the ROC curve, one class against the rest,
       mean over the classes; no threshold is involved).
@@ -6,7 +7,7 @@
       penalty they are most similar to, next to the one that follows from the recipe,
           lam = kappa n sigma / (sqrt(B) sum_t eta_t),   kappa = 1 (squared loss) or C (cross-entropy), sigma = rms residual in the run, weighted with eta_t.
       Recipes: 5 epochs, 1 epoch, 5 epochs with 5 times the rate, 5 epochs with batches of 8. Inputs: all pooled views of v3 (random queries, as in V3zero), and [CLS].
-    python check_zero_path.py TASK [SPLIT]        (GPU)
+    python check_zero_path.py TASK [SPLIT] [--no-intercept]        (GPU)
 Penalties are given in units of the mean non-zero eigenvalue of ZZ'."""
 import os, sys, warnings; warnings.filterwarnings("ignore")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,7 +20,7 @@ from transformers import AutoTokenizer, get_linear_schedule_with_warmup, logging
 from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier
 import run_sinhala_glue as G
 P = os.path.join(ROOT, "eval/models/helabert_small_new"); tok = AutoTokenizer.from_pretrained(P, trust_remote_code=True)
-task, split = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0
+args = [x for x in sys.argv[1:] if x != "--no-intercept"]; task, split, intercept = args[0], int(args[1]) if len(args) > 1 else 0, len(args) == len(sys.argv) - 1
 RECIPES = {"5 epochs": (5, 1, 32), "1 epoch": (1, 1, 32), "5 epochs, rate x5": (5, 5, 32), "5 epochs, batches of 8": (5, 1, 8)}
 
 df = getattr(G, f"data_{task}")()[0]; pair = "text_a" in df; lab, C = G.TASK_CFG[task][1], G.TASK_CFG[task][2]
@@ -52,7 +53,9 @@ def score(z):
 
 
 def train(Xt, Xd, epochs, rate, B):
-    W = torch.nn.Linear(Xt.shape[1], C).cuda(); torch.nn.init.zeros_(W.weight); torch.nn.init.zeros_(W.bias); torch.manual_seed(777); g = torch.Generator().manual_seed(777)
+    W = torch.nn.Linear(Xt.shape[1], C).cuda(); torch.nn.init.zeros_(W.weight); torch.nn.init.zeros_(W.bias)
+    if intercept: W.bias.data.copy_(T.mean(0) if C == 1 else centre(T.mean(0, keepdim=True).log())[0])
+    torch.manual_seed(777); g = torch.Generator().manual_seed(777)
     steps, step, moved, resid = epochs * (n // B), 0, 0., 0.
     opt = torch.optim.AdamW(W.parameters(), lr=2e-5 * rate, eps=1e-8, weight_decay=1e-8); sch = get_linear_schedule_with_warmup(opt, int(.06 * steps), steps)
     while step < steps:
@@ -61,10 +64,10 @@ def train(Xt, Xd, epochs, rate, B):
             z = W(torch.nn.functional.dropout(Xt[b], .1)); t = yt[b]; eta = opt.param_groups[0]["lr"]
             loss = torch.nn.functional.mse_loss(z[:, 0], t) if C == 1 else torch.nn.functional.cross_entropy(z, t); opt.zero_grad(); loss.backward(); opt.step(); sch.step(); step += 1
             r = (t[:, None] - z if C == 1 else T[b].float() - z.softmax(1)).detach(); moved += eta; resid += eta * r.square().mean(0).sqrt().mean()
-    with torch.no_grad(): return W(Xd).double(), moved, float(resid) / moved
+    with torch.no_grad(): return (W(Xd) - W.bias).double(), moved, float(resid) / moved      # without the intercept: the ridge path is compared without it too
 
 
-print(f"{task} split {split}: {n} rows, chosen penalty of the solved head {info['lam'] / allt.shape[1]:.2f} per input, leverage {info['leverage']:.2f}")
+print(f"{task} split {split}, intercept {'at the best constant' if intercept else 'at zero'}: {n} rows, chosen penalty of the solved head {info['lam'] / allt.shape[1]:.2f} per input, leverage {info['leverage']:.2f}")
 for name, Xt, Xd in ("all views", allt, alld), ("[CLS]", allt[:, :H], alld[:, :H]):
     D = Xt.shape[1]; Z = Xt.double(); mean = Z.mean(0); Z = Z - mean; Zd = Xd.double() - mean; cov = Z.T @ R / n
     w, U = torch.linalg.eigh(Z @ Z.T if D > n else Z.T @ Z); w = w.clamp(min=0); unit = w.sum().item() / int((w > 1e-9 * w[-1]).sum())
