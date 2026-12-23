@@ -20,7 +20,7 @@ import numpy as np
 import bootstrap
 from summarize import runs_by_index
 
-MODELS = {"helabert_small_new": "Small", "helabert_base": "Base"}
+MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
@@ -53,8 +53,10 @@ def pool(rows):
 
 
 def compare(folders, ref, others, reps, first=0):
-    return bootstrap.compare(argparse.Namespace(folders=folders, ref=ref, vs=others, reps=reps, seed=0, chunk=250, models=list(MODELS),
+    """All comparisons with at least five runs, so a job that is still running shows nothing instead of a half-finished number."""
+    rows = bootstrap.compare(argparse.Namespace(folders=folders, ref=ref, vs=others, reps=reps, seed=0, chunk=250, models=list(MODELS),
                                                 tasks=list(TASKS), first=first, shared=True))
+    return [r for r in rows if r["runs"] >= 5]
 
 
 def table(path, spec, head, body):
@@ -67,6 +69,11 @@ def rows_of(cells):
     return " & ".join(cells) + r" \\"
 
 
+def heading(body, text, columns):
+    """A group of rows with a heading of its own; saves a column that would repeat it."""
+    body += ([r"\midrule"] if body else []) + [rf"\multicolumn{{{columns}}}{{@{{}}l}}{{\emph{{{text}}}}} \\"]
+
+
 def main_table(a):
     rows, res = compare(FOLDERS, "head_V3", ["head_A", "head_P"], a.reps), bootstrap.read(FOLDERS, 0)
     by, body = {(r["model"], r["task"], r["other"]): r for r in rows}, []
@@ -74,14 +81,14 @@ def main_table(a):
         have = [t for t in TASKS if (m, t, "head_A") in by and (m, t, "head_P") in by]
         if not have:
             continue
-        body += [r"\midrule"] if body else []
+        heading(body, MODELS[m], 6)
         mean = lambda t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))                   # noqa: E731, B023
         for t in have:
-            body.append(rows_of([MODELS[m] if t == have[0] else "", TASKS[t], *scores([mean(t, h) for h in ("head_A", "head_P", "head_V3")]),
+            body.append(rows_of([TASKS[t], *scores([mean(t, h) for h in ("head_A", "head_P", "head_V3")]),
                                  *(signed(by[m, t, h]["mean"], sure(by[m, t, h])) for h in ("head_A", "head_P"))]))
-        body.append(rows_of(["", r"\emph{mean}", *scores([float(np.mean([mean(t, h) for t in have])) for h in ("head_A", "head_P", "head_V3")]),
+        body.append(rows_of([r"mean", *scores([float(np.mean([mean(t, h) for t in have])) for h in ("head_A", "head_P", "head_V3")]),
                              *(signed(*pool([by[m, t, h] for t in have])) for h in ("head_A", "head_P"))]))
-    table(os.path.join(a.out, "main.tex"), "@{}llrrrrr@{}", r"Encoder & Task & Standard & Default & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
+    table(os.path.join(a.out, "main.tex"), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
 
 
 def difference_table(a, name, variants, first, sign):
@@ -129,9 +136,10 @@ def paper_table(a):
     p = {(mode, h): dict(zip(full, holm([difference([(mode, *c)], h)[1] for c in full]))) for mode in modes for h in ("A", "V1")}
     for m in MODELS:
         have = [t for q, t in full if q == m]
-        body += [r"\midrule"] if body and have else []
+        if have:
+            heading(body, MODELS[m], 11)
         for t in have + ["mean"] * (len(have) > 1):
-            line = [MODELS[m] if t == have[0] else "", PAPER.get(t, r"\emph{mean}")]
+            line = [PAPER.get(t, "mean")]
             for mode in modes:
                 cells = [(mode, m, x) for x in (have if t == "mean" else [t])]
                 line += scores([float(np.mean([value(c, h, i) for c in cells for i in range(5)])) for h in heads])
@@ -139,8 +147,8 @@ def paper_table(a):
                     d, q = difference(cells, h)
                     line.append(signed(d, (q if t == "mean" else p[mode, h][m, t]) < .05))
             body.append(rows_of(line))
-    table(os.path.join(a.out, "paper.tex"), "@{}llrrrrrrrrrr@{}", r" & & \multicolumn{5}{c}{One epoch} & \multicolumn{5}{c}{All epochs} \\" + "\n"
-          + r"\cmidrule(lr){3-7}\cmidrule(l){8-12}" + "\n" + "Encoder & Task" + r" & Standard & Published & Ours & $\Delta$ Std. & $\Delta$ Publ." * 2, body)
+    table(os.path.join(a.out, "paper.tex"), "@{}lrrrrrrrrrr@{}", r" & \multicolumn{5}{c}{One epoch} & \multicolumn{5}{c}{All epochs} \\" + "\n"
+          + r"\cmidrule(lr){2-6}\cmidrule(l){7-11}" + "\n" + "Task" + r" & Std. & Publ. & Ours & $\Delta$ Std. & $\Delta$ Publ." * 2, body)
 
 
 def few_table(a):
@@ -150,22 +158,21 @@ def few_table(a):
         rows = compare(["outputs/LC"], ref, others, a.reps)
         res = bootstrap.read(["outputs/LC"], 0)
         for m in MODELS:
-            have = [t for t in TASKS if all(h in res.get((m, t), {}) for h in [ref, *others])]
+            have = [t for t in TASKS if all(any(r["model"] == m and r["task"] == t and r["other"] == h for r in rows) for h in others)]
             if len(have) < len(TASKS):
                 continue
             mean = lambda t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))               # noqa: E731, B023
             default = max(others[1:], key=lambda h: np.mean([mean(t, h) for t in have]))                   # the better of its two learning rates
             by = {(r["task"], r["other"]): r for r in rows if r["model"] == m}
-            body += [r"\midrule"] if body else []
+            heading(body, MODELS[m] + ", " + f"{n:,}".replace(",", "{,}") + " rows", 6)
             for t in have + ["mean"]:
                 some = have if t == "mean" else [t]
-                line = [f"{n:,}".replace(",", "{,}") if t == have[0] else "", TASKS.get(t, r"\emph{mean}"),
-                        *scores([float(np.mean([mean(x, h) for x in some])) for h in (others[0], default, ref)])]
+                line = [TASKS.get(t, "mean"), *scores([float(np.mean([mean(x, h) for x in some])) for h in (others[0], default, ref)])]
                 for h in (others[0], default):
                     line.append(signed(*pool([by[x, h] for x in some])) if t == "mean" else signed(by[t, h]["mean"], sure(by[t, h])))
                 body.append(rows_of(line))
     if body:
-        table(os.path.join(a.out, "few.tex"), "@{}rlrrrrr@{}", r"Rows & Task & Standard & Default & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
+        table(os.path.join(a.out, "few.tex"), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
 
 
 def main():
