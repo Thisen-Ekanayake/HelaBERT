@@ -25,15 +25,17 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
-LAB = ["outputs/S2"]                                    # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24), without the collapsed runs of the larger encoders (8.26)
-HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
+LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24); S3: without the runs of the larger encoders that collapsed at any time
+                                                        # (8.26, third view: where the views differ, the least favourable one for our head)
+HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
-SEEDS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_P", "Default"), ("head_V1", "Dual pooling, published"), ("head_V3zerob", "Ours, zero start, trained")]
+SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Dual pooling, published"), ("head_V3clsz", "Standard, best constant"),
+         ("head_F+z", "Dual pooling, trained, best constant"), ("head_V3zerob", "Ours, best constant, trained")]
 STARTS = [("random start", "head_A", "head_V3cold"), ("best constant", "head_V3clsz", "head_V3zerob"), ("solved", "head_V3cls", "head_V3")]
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
          ("head_V3norel", "no token relations (pairs)"),
          ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
-         ("head_V3cold", "random start, trained"), ("head_V3zerob", "zero start, trained"), ("head_V3deep", "tokens of three depths")]
+         ("head_V3cold", "random start, trained"), ("head_V3zerob", "best constant, trained"), ("head_V3deep", "tokens of three depths")]
 
 
 def signed(x, sure=False, bold=False):
@@ -58,10 +60,15 @@ def pool(rows):
 
 
 def compare(folders, ref, others, reps, first=0):
-    """All comparisons with at least five runs, so a job that is still running shows nothing instead of a half-finished number."""
+    """All comparisons with at least five runs, so a job that is still running shows nothing instead of a half-finished number. In the lab's folder, where collapsed runs are
+    missing, both heads must have five runs in all and share three."""
     rows = bootstrap.compare(argparse.Namespace(folders=folders, ref=ref, vs=others, reps=reps, seed=0, chunk=250, models=list(MODELS),
                                                 tasks=list(TASKS), first=first, shared=True))
-    return [r for r in rows if r["runs"] >= 5]
+    if folders != LAB:
+        return [r for r in rows if r["runs"] >= 5]
+    res = bootstrap.read(LAB_ALL, 0)
+    done = lambda r: len(set.intersection(*(set(runs_by_index(res[r["model"], r["task"]][h][0])) for h in (ref, r["other"])))) >= 5      # noqa: E731
+    return [r for r in rows if r["runs"] >= 3 and done(r)]
 
 
 def table(path, spec, head, body):
