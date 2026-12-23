@@ -58,8 +58,10 @@ ACTIVE = os.path.join(DP, "ACTIVE_QUEUES")
 LOCK = "/dev/shm/helabert_dp_queue.lock"
 GATE = "/dev/shm/helabert_dp_start.lock"                                    # held while a lane checks the memory and starts a job
 RUNNER = r"^[^ ]*python[^ ]* eval/run_sinhala_glue\.py"
+LAB = r"^[^ ]*python[^ ]* [^ ]*/lab\.py "                                   # jobs of labq.py, which uses the same gate
 MAX_TRIES = 3
-NEED_MIB = {"helabert_small_new": 4000, "sinbert_small": 5000}              # GPU memory of a job; every other model: 8000
+NEED_MIB = {"helabert_small_new": (2300, 4500), "sinbert_small": (5000, 5000)}  # GPU memory of a job (heads that are solved: V3*); others: 8000
+LAB_MIB = {"helabert_small_new": (1600, 1600)}                              # the same for a job of lab.py; every other model: 5000
 child = None
 
 
@@ -109,7 +111,7 @@ def read_jobs(paths):
                 args += ["--max-train", max_train]
             if restart != "-":
                 args += ["--restart-below", restart]
-            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": NEED_MIB.get(model, 8000), "runs": int(runs),
+            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": need_mib(model, head), "runs": int(runs),
                          "restart_below": None if restart == "-" else restart,  # a number, or const+M
                          "results": os.path.join(out, model, task, "results.json"),
                          "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
@@ -193,24 +195,30 @@ def free_gpu_mib():
         return 0
 
 
-def runners():
-    return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", RUNNER], capture_output=True, text=True).stdout.split()
+def need_mib(model, head, lab=False):
+    other = 5000 if lab else 8000
+    return (LAB_MIB if lab else NEED_MIB).get(model, (other, other))["V3" in head]
+
+
+def runners(pattern=RUNNER):
+    return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", pattern], capture_output=True, text=True).stdout.split()
 
 
 def promised_mib():
-    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB) minus what it holds already."""
+    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB, LAB_MIB) minus what it holds already."""
     out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
                          capture_output=True, text=True, timeout=60).stdout
     held = {p.strip(): int(m) for p, m in (row.split(",") for row in out.strip().splitlines())}
     total = 0
-    for pid in runners():
-        try:
-            with open(f"/proc/{pid}/cmdline") as f:
-                cmd = f.read().split("\0")
-            model = os.path.basename(cmd[cmd.index("--model") + 1].rstrip("/"))
-        except (OSError, ValueError, IndexError):                           # it has just ended
-            continue
-        total += max(0, NEED_MIB.get(model, 8000) - held.get(pid, 0))
+    for pattern, option in ((RUNNER, "--head"), (LAB, "--heads")):
+        for pid in runners(pattern):
+            try:
+                with open(f"/proc/{pid}/cmdline") as f:
+                    cmd = f.read().split("\0")
+                model, head = os.path.basename(cmd[cmd.index("--model") + 1].rstrip("/")), cmd[cmd.index(option) + 1]
+            except (OSError, ValueError, IndexError):                       # it has just ended
+                continue
+            total += max(0, need_mib(model, head, pattern == LAB) - held.get(pid, 0))
     return total
 
 
