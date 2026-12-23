@@ -45,6 +45,8 @@ if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in e
     nice python repo/dual_pooling_architecture/server/lab_outputs.py v3/seeds_*.jsonl --out outputs/S2 --skip-failed helabert_base sinbert_small xlm_roberta_base > $O/seeds_ok_runs.log
     run seeds_ok.md final_tables.py outputs/S2 --models $HELA --show head_A head_P head_V1 head_V3clsz head_F+z head_V3zerob --reps "$R"        # without the runs that collapsed (8.26)
     run seeds_ok_claims.md claims.py outputs/S2 --reps "$R"
+    nice python repo/dual_pooling_architecture/server/lab_outputs.py v3/seeds_*.jsonl --out outputs/S3 --skip-failed helabert_base sinbert_small xlm_roberta_base --skip-collapsed > $O/seeds_end_runs.log
+    run seeds_end_claims.md claims.py outputs/S3 --reps "$R"                                           # ... and without the STS runs that collapsed later (8.26, third view)
     run seeds_ok_zero.md final_tables.py outputs/S2 --models $HELA --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_F+z head_A head_P head_V1 --reps "$R"
     run seeds_ok_encoders.md final_tables.py outputs/S2 --models sinbert_small xlm_roberta_base --show head_A head_P head_V3zerob --reps "$R"
     run seeds.md final_tables.py outputs/S --models $HELA --show head_A head_P head_V1 head_V3clsz head_F+z head_V3zerob --reps "$R" --tex $O/seeds.tex

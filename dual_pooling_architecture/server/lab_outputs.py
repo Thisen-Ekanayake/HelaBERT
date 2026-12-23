@@ -3,6 +3,7 @@
 
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S        ->  outputs/S/head_<head>/<model>/<task>/results.json and run<i>/test_predictions.json
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S2 --skip-failed helabert_base        the same without the failed runs of these encoders (ablation_plan.md 8.26)
+    python lab_outputs.py v3/seeds_*.jsonl --out outputs/S3 --skip-failed helabert_base --skip-collapsed        ... and without their STS runs that collapsed later (last dev score below 0.2)
 
 Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. Names as in the harness: a head X@50 becomes X_hlr1e-3, runs on N training
 rows with a fixed number of steps (task sts:250s500) get the ending _n250. The outputs in the records have five decimals, so a test
@@ -41,6 +42,7 @@ def main():
     ap.add_argument("files", nargs="+")
     ap.add_argument("--out", required=True)
     ap.add_argument("--skip-failed", nargs="*", default=[], help="encoders whose failed runs are left out")
+    ap.add_argument("--skip-collapsed", action="store_true", help="with --skip-failed: also the runs on STS whose last dev score is below 0.2")
     a = ap.parse_args()
     if os.path.isdir(a.out) and os.path.basename(os.path.normpath(a.out)).startswith("S"):
         shutil.rmtree(a.out)                                                      # only ever this script's own output
@@ -62,8 +64,8 @@ def main():
         for i, r in sorted(runs.items()):
             pred = [z[0] if kind == "reg" else labels[max(range(len(z)), key=z.__getitem__)] for z in r["test_out"]]
             failed = not r["dev"] >= bars[task][i]                                 # nan counts as failed
-            if failed and model in a.skip_failed:
-                print(f"left out: {model} {task} {head} run {i}, best dev {100 * r['dev']:.1f}, test {100 * r['test']:.1f}")
+            if model in a.skip_failed and (failed or a.skip_collapsed and task == "sts" and not r["last"] >= 0.2):
+                print(f"left out: {model} {task} {head} run {i}, best dev {100 * r['dev']:.1f}, last {100 * r['last']:.1f}, test {100 * r['test']:.1f}")
                 continue
             test = float((G.spearman_corr if kind == "reg" else G.macro_f1)(gold[task], pred)) if len(set(pred)) > 1 or kind != "reg" else 0.0
             if abs(test - r["test"]) > (0.1 if failed and kind == "reg" else 1e-4):
