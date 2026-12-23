@@ -22,7 +22,8 @@ from bootstrap import fmt_p, holm
 TASKS = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
 NAMES = {"A": "standard", "P": "HF default", "V1": "dual, published", "F": "dual v2.1", "A_warm": "standard + start",
-         "A@50": "standard, 50x head rate", "P@50": "HF default, 50x head rate"}
+         "A@50": "standard, 50x head rate", "P@50": "HF default, 50x head rate",
+         "V3": "v3", "V3cls": "standard, solved", "V3mean": "v3, mean view only"}
 
 
 def corrected_t(d, ratio):
@@ -55,10 +56,10 @@ def main():
     R, full = every["paper" + (f"-e{a.epochs}" if a.epochs else "") + ("-dry" if a.dry else "")], every["paper"]
     cells = [(m, t) for m in MODELS for t in TASKS if (m, t) in R]
     heads = [h for h in dict.fromkeys([*a.show, *a.vs]) if any((h, i) in R[c] for c in cells for i in range(5))] + [a.ref]
-    name = lambda h: "v3" if h == a.ref else NAMES.get(h, h)                                                 # noqa: E731
+    name = lambda h: NAMES.get(h, h)                                                                        # noqa: E731
     runs = lambda c, h: [i for i in range(5) if (h, i) in R[c]]                                              # noqa: E731
     last = lambda c, h: [100 * R[c][h, i]["last"] for i in runs(c, h)]                                       # noqa: E731
-    print("| encoder | task | " + " | ".join(map(name, heads)) + " | v3, start alone |\n|---|---|" + "---|" * (len(heads) + 1))
+    print("| encoder | task | " + " | ".join(map(name, heads)) + f" | {name(a.ref)}, start alone |\n|---|---|" + "---|" * (len(heads) + 1))
     tex = []
     for c in cells:
         v = {h: last(c, h) for h in heads}
@@ -66,7 +67,7 @@ def main():
         show = ["-" if not x else f"{'**' if np.mean(x) == top else ''}{np.mean(x):.2f}{'**' if np.mean(x) == top else ''} ± {np.std(x):.2f}"
                 + ("" if len(x) == 5 else f" ({len(x)})") for x in v.values()]
         st = [100 * R[c][a.ref, i]["curve"][0][1] for i in runs(c, a.ref) if R[c][a.ref, i]["curve"][0][0] == 0]
-        print(f"| {MODELS[c[0]]} | {TASKS[c[1]]} | " + " | ".join(show) + f" | {np.mean(st):.2f} |" if st else " | - |")
+        print(f"| {MODELS[c[0]]} | {TASKS[c[1]]} | " + " | ".join(show) + (f" | {np.mean(st):.2f} |" if st else " | - |"))
         tex.append((c, v, top))
     diff = {}
 
@@ -92,9 +93,9 @@ def main():
                 who = MODELS[some[0][0][0]] if len({x[0][0] for x in some}) == 1 else "both encoders"
                 print(f"| **{who}, mean of {len(some)}** | {m:+.2f} | [{lo:+.2f}, {hi:+.2f}] | {sum(x > 0 for x in v)}/{len(v)} | {fmt_p(p)} | - |")
     for h in a.vs:
-        compare(h, R, f"v3 − {name(h)}")
+        compare(h, R, f"{name(a.ref)} − {name(h)}")
     for h in a.full:
-        compare(h, full, f"v3 after {a.epochs} epoch{'s' * (a.epochs > 1)} − {name(h)} after all")
+        compare(h, full, f"{name(a.ref)} after {a.epochs} epoch{'s' * (a.epochs > 1)} − {name(h)} after all")
     print("\nUnder the paper's rule (best epoch of the best seed, chosen by test score; not evidence):\n")
     print("| encoder | task | " + " | ".join(map(name, heads)) + " |\n|---|---|" + "---|" * len(heads))
     for c in cells:

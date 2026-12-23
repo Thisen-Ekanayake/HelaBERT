@@ -22,6 +22,11 @@ export PYTHONPATH=.
 run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex &
 run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs 1 --full A \
     --vs A A@50 P P@50 V1 --show A P V1 A@50 P@50 --tex $O/paper_tasks_1epoch.tex &
+for e in 0 1; do                                                                    # which part does it (8.14): all epochs, one epoch
+    run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean --show A V3cls V3mean --tex $O/paper_parts_e$e.tex &
+    run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A &
+done
+run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl &             # every head at its own best learning rate (8.13)
 for m in $HELA; do
     run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex &       # score after every epoch
 done
