@@ -13,6 +13,7 @@ import bootstrap
 from final_tables import MODELS, NAMES, TASKS
 
 CLAIMS = [("D1", "beats the standard head", ["head_A"]),
+          ("8.18", "beats the published head", ["head_V1"]),
           ("D2", "beats the other heads, each at its better learning rate", ["head_P", "head_B", "head_F", "head_A_hlr1e-3", "head_P_hlr1e-3"]),
           ("D3", "not only a solved head", ["head_V3cls"]),
           ("D4", "not only the architecture", ["head_V3cold"]),

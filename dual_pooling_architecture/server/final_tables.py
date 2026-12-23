@@ -20,7 +20,7 @@ from summarize import runs_by_index
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base", "sinbert_small": "SinBERT-small",
           "sinbert_large": "SinBERT-large", "xlm_roberta_base": "XLM-R-base"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
-NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V3": "v3",
+NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V1": "dual, published", "head_V3": "v3",
          "head_V3cls": "standard + closed-form start", "head_V3cold": "v3, random start", "head_V3mean": "v3, mean views only",
          "head_V3att": "v3, attention views only", "head_V3zero": "v3, zero start", "head_V3zerob": "v3, zero start + intercept", "head_A0": "standard, zero start",
          "head_V3rand": "v3, random queries", "head_V3norel": "v3, no relations", "head_V3deep": "v3, three depths",

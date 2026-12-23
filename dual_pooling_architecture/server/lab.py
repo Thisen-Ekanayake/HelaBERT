@@ -453,6 +453,7 @@ def main():
     ap.add_argument("--heads", required=True, help=f"comma list of: {' '.join(HEADS)}")
     ap.add_argument("--runs", default="0-4", help="dev splits, e.g. 0-4 or 0,2")
     ap.add_argument("--seed", type=int, default=777)
+    ap.add_argument("--seed-by-run", action="store_true", help="seed + run instead of the same seed, and so the same random start, for all runs")
     ap.add_argument("--out", required=True)
     ap.add_argument("--budget", type=int, default=8192, help="padded tokens per training group")
     ap.add_argument("--eval0", action="store_true", help="also score dev before training (recorded in the curve)")
@@ -496,10 +497,11 @@ def main():
         task = Task(t, tok, a.test)
         a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "") + (f":lr{a.lr:g}" if a.lr not in (0, LR) else "")
         for run in runs:
+            seed = a.seed + run * a.seed_by_run
             for h in a.heads.split(","):
-                if (a.model_name, t, h + (f"+r{a.refit.replace(',', '')}" if a.refit else ""), run, a.seed) in done:
+                if (a.model_name, t, h + (f"+r{a.refit.replace(',', '')}" if a.refit else ""), run, seed) in done:
                     continue
-                rec = train_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, a.seed, a)
+                rec = train_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, seed, a)
                 with open(a.out, "a") as f:                                  # one line per run, flushed at once
                     f.write(json.dumps(rec) + "\n")
                 print(f"{t} {h:12s} run {run} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"

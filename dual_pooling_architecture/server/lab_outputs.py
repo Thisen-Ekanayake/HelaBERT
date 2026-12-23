@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Writes runs of lab.py --test in the folder format of eval/run_sinhala_glue.py, so that bootstrap.py, final_tables.py and claims.py read them like harness runs.
+
+    python lab_outputs.py v3/seeds_*.jsonl --out outputs/S        ->  outputs/S/head_<head>/<model>/<task>/results.json and run<i>/test_predictions.json
+
+Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. The outputs in the records have five decimals, so a test
+Spearman is computed again from them; it has to agree with the recorded one to 1e-4. Written again from scratch each time. The lab has no restart rule:
+the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted."""
+import argparse
+import json
+import os
+import sys
+import warnings
+from collections import defaultdict
+
+from sklearn.model_selection import train_test_split
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "../../eval"), os.path.join(HERE, "repo/eval")]
+import run_sinhala_glue as G  # noqa: E402
+
+warnings.filterwarnings("ignore", message="F-score is ill-defined")
+LOADERS = {"sa": G.data_sa, "old": G.data_old, "nhp": G.data_nhp, "sts": G.data_sts}
+
+
+def bar(task, train, run):
+    """The restart bar of the harness for a dev split."""
+    if task == "sts":
+        return 0.4
+    y = train_test_split(train, test_size=0.2, random_state=777 * run)[1]["labels"].tolist()
+    return max(float(G.macro_f1(y, [c] * len(y))) for c in set(y)) + 0.01
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    cells, gold, bars = defaultdict(dict), {}, {}
+    for r in (json.loads(x) for f in a.files for x in open(f)):
+        if r["task"] in LOADERS and "test_out" in r:
+            old = cells[r["model"], r["task"], r["head"]].setdefault(r["run"], r)
+            if old["test_out"] != r["test_out"]:
+                raise SystemExit(f"two different records of {r['model']} {r['task']} {r['head']} run {r['run']}")
+    for (model, task, head), runs in sorted(cells.items()):
+        kind, labels, classes, _, metric = G.TASK_CFG[task]
+        labels = labels or list(range(classes))                                   # NHP: the labels are the class numbers
+        if task not in gold:
+            train, _, gold[task] = LOADERS[task]()
+            gold[task], bars[task] = list(gold[task]), [bar(task, train, i) for i in range(10)]
+        folder, out = os.path.join(a.out, f"head_{head}", model, task), []
+        for i, r in sorted(runs.items()):
+            pred = [z[0] if kind == "reg" else labels[max(range(len(z)), key=z.__getitem__)] for z in r["test_out"]]
+            test = float((G.spearman_corr if kind == "reg" else G.macro_f1)(gold[task], pred))
+            if abs(test - r["test"]) > 1e-4:
+                raise SystemExit(f"{model} {task} {head} run {i}: {test} from the outputs, {r['test']} in the record")
+            os.makedirs(os.path.join(folder, f"run{i}"), exist_ok=True)
+            with open(os.path.join(folder, f"run{i}/test_predictions.json"), "w") as f:
+                json.dump({"pred": pred}, f)
+            out.append({"run": i, "split_seed": 777 * i, "seed": r["seed"], "attempt": 0, "dir": f"run{i}", "test": {metric: test},
+                        "best_dev": {"step": r["step"], metric: r["dev"]}, "minutes": r["min"], "n_head_params": r["head_params"]})
+        with open(os.path.join(folder, "results.json"), "w") as f:
+            json.dump({"task": task, "model": model, "metric": metric, "runs": out}, f, indent=1)
+        low = [x["run"] for x in out if not x["best_dev"][metric] >= bars[task][x["run"]]]                      # nan counts as failed
+        print(f"{model} {task} {head}: {len(out)} runs, test {100 * sum(x['test'][metric] for x in out) / len(out):.2f}, failed runs {low or 'none'}")
+
+
+if __name__ == "__main__":
+    main()
