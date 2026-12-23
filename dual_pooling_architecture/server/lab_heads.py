@@ -7,6 +7,8 @@ Baselines, as in dual_pooling_head.py / the harness:
   B  [CLS]-MLP with F's parameter count
   F  dual pooling v2.1: [c ; LN(p_att) ; LN(p_avg)], both views pooled over the two segments together
 """
+import re
+
 import torch
 from torch import nn
 
@@ -423,10 +425,14 @@ HEADS = {
 }
 
 
+START_MOD = re.compile(r"\+([bzs])([\d.]*)")                                          # "+b", "+z", "+s0.1" in a head's name: how its last layer starts
+
+
 def build_head(name, H, C, pair, cfg):
     """"<head>@<m>" is the same head with m times the learning rate for the head's parameters, "<head>+b" the same head with its last bias set to fit the
-    mean target (lab.set_intercept; regression, or any head that starts at zero)."""
-    key, _, mult = name.replace("+b", "").partition("@")
+    mean target (lab.set_intercept; regression, or any head that starts at zero), "<head>+z" with the weights of its last layer at zero as well, "<head>+s0.1"
+    with a tenth of their random start (regression)."""
+    key, _, mult = START_MOD.sub("", name).partition("@")
     cls, kw = HEADS[key]
     head = cls(H, C, pair, cfg, **kw)
     if mult:

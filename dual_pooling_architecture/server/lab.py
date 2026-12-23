@@ -45,7 +45,7 @@ from transformers.utils import logging as hf_logging  # noqa: E402
 import run_sinhala_glue as R  # noqa: E402
 import dual_pooling_em  # noqa: E402
 from dual_pooling_head import special_token_ids  # noqa: E402
-from lab_heads import HEADS, build_head  # noqa: E402
+from lab_heads import HEADS, START_MOD, build_head  # noqa: E402
 from mixing import MIX_WEIGHTS, calibrated_loss, interpolate  # noqa: E402
 
 hf_logging.set_verbosity_error()
@@ -224,11 +224,14 @@ class Averages:
                 for k, c in self.curves.items()}
 
 
-def set_intercept(net, ids, y, batcher, budget):
-    """Moves the last bias of a regression head so that the mean output on (up to 1,024) train rows is the mean target. A bias moves by less than 0.01 in a run, so
-    a trained head otherwise starts, and its encoder has to begin, with an offset as large as the mean of the target (ablation_plan.md 8.20). For classes only
-    if the weights are zero: the centred log class shares."""
+def set_intercept(net, ids, y, batcher, budget, scale=None):
+    """Multiplies the weights of the last linear layer by scale (if given; ablation_plan.md 8.25), then moves the last bias of a regression head so that the mean
+    output on (up to 1,024) train rows is the mean target. A bias moves by less than 0.01 in a run, so a trained head otherwise starts, and its encoder has to
+    begin, with an offset as large as the mean of the target (8.20). For classes only if the weights are zero: the centred log class shares."""
     last = [m for m in net.head.modules() if isinstance(m, torch.nn.Linear)][-1]
+    if scale is not None:
+        with torch.no_grad():
+            last.weight *= scale
     if last.out_features > 1 and last.weight.any():
         raise ValueError("+b is for regression heads and for heads that start at zero")
     with torch.no_grad():
@@ -248,8 +251,8 @@ def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
             net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
             if getattr(net.head, "warm", False):
                 net.head.warm_start(net, ids, y, batcher, task, a.budget * 2)
-            if "+b" in head_name:
-                set_intercept(net, ids, y, batcher, a.budget * 4)
+            for mod, x in START_MOD.findall(head_name):                     # b: intercept; z: last layer from zero; s0.1: last layer's start times 0.1
+                set_intercept(net, ids, y, batcher, a.budget * 4, {"b": None, "z": 0.}[mod] if mod != "s" else float(x))
             return net
         except RuntimeError as e:
             if not left or not (isinstance(e, torch.cuda.OutOfMemoryError) or "cusolver" in str(e)):
