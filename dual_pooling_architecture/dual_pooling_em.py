@@ -53,6 +53,7 @@ V3 = dict(rounds=2, one_se=True, honest=True, freeze=True)
 EM_VARIANTS = {
     "V3": V3,                                                               # the full head
     "V3mean": dict(V3, em_tok=False, em_rel=False),                         # mean views only: what the attention adds
+    "V3att": dict(V3, means=False),                                         # attention views only: the means just give the first queries
     "V3rand": dict(V3, rand_q=True, rounds=1),                              # attention in random directions
     "V3norel": dict(V3, rel=()),                                            # no token relations
     "V3deep": dict(V3, tok=("emb", 0.5, "last")),                           # token states of embeddings, middle and last layer
@@ -183,12 +184,12 @@ class EMDualPoolingHead(nn.Module):
     def __init__(self, hidden_size: int, num_labels: int, pair: bool, dropout: float = 0.1,
                  tok=True, rel: Sequence = ("emb", "last"), t: float = 0.05, sharp=1.0, rounds: int = 1,
                  em_tok: bool = True, em_rel: bool = True, cls: bool = True, rand_q: bool = False, cold: bool = False,
-                 one_se: bool = False, honest: bool = False, freeze: bool = False):
+                 one_se: bool = False, honest: bool = False, freeze: bool = False, means: bool = True):
         super().__init__()
         H, C = hidden_size, num_labels
         self.C, self.K, self.t, self.sharp, self.rounds, self.info = C, max(C, 2), t, sharp, rounds, {}
         self.pair, self.cls, self.rand_q, self.cold, self.one_se = pair, cls, rand_q, cold, one_se
-        self.honest, self.freeze = honest and not rand_q, freeze
+        self.honest, self.freeze, self.means = honest and not rand_q, freeze, means
         self.tok, self.rel = ([LAYERS.get(d, d) for d in x] for x in          # depths of the token and relation streams
                               (("last",) * tok if isinstance(tok, bool) else tok, rel if pair else ()))
         self.needs_layers = any(d != 1.0 for d in self.tok + self.rel)
@@ -198,8 +199,9 @@ class EMDualPoolingHead(nn.Module):
         self.query = nn.ParameterDict({str(j): nn.Parameter(torch.zeros(self.K, d))
                                        for j, (d, o) in enumerate(zip(self.dims, on)) if o})
         self.n_cls = H * cls
-        self.n_mean = self.n_cls + sum(self.dims)
-        D = self.n_mean + self.K * sum(self.dims[int(j)] for j in self.query)
+        self.n_mean = self.n_cls + sum(self.dims)                           # inputs of the first M-step: [c ; every m]
+        self.n_plain = self.n_mean if means else self.n_cls                 # inputs of the classifier before the attention views
+        D = self.n_plain + self.K * sum(self.dims[int(j)] for j in self.query)
         self.drop, self.out = nn.Dropout(dropout), nn.Linear(D, C)
         self.register_buffer("mu", torch.zeros(D))
         self.register_buffer("sd", torch.ones(D))
@@ -220,7 +222,7 @@ class EMDualPoolingHead(nn.Module):
         the batch's rows, to score the tokens of row i with the query fitted without row i, ratio_i q - e_i g_i."""
         c, st = self.streams(hidden, ma, mb)
         means, alphas = [mean_pool(X, m) for X, m in st], {}
-        f = ([c] if self.cls else []) + means
+        f = ([c] if self.cls else []) + (means if self.means else [])
         for j in self.query if attend else ():
             (X, m), p = st[int(j)], means[int(j)]
             s = ((X - p[:, None]) @ self.query[j].float().T).transpose(1, 2)                       # (B, K, n)
@@ -289,7 +291,7 @@ class EMDualPoolingHead(nn.Module):
                     own[j] = o
         for r in range(rounds):
             if r:                                                           # E-step from the last fit's attention views
-                Wr, off, unit = both(best[4] / best[3].float(), 0), self.n_mean, {}
+                Wr, off, unit = both(best[4] / best[3].float(), 0), self.n_plain, {}
                 if honest:
                     E, G = best[8]
                     E, G, own = both(E, 1), G.div_(best[3].float()), {}

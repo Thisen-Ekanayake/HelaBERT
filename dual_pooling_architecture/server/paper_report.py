@@ -23,7 +23,7 @@ TASKS = {"category": "News category", "source": "News source", "sentiment": "Sen
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
 NAMES = {"A": "standard", "P": "HF default", "V1": "dual, published", "F": "dual v2.1", "A_warm": "standard + start",
          "A@50": "standard, 50x head rate", "P@50": "HF default, 50x head rate",
-         "V3": "v3", "V3cls": "standard, solved", "V3mean": "v3, mean view only"}
+         "V3": "v3", "V3cls": "standard, solved", "V3mean": "v3, mean view only", "V3att": "v3, attention view only"}
 
 
 def corrected_t(d, ratio):

@@ -15,7 +15,7 @@ run main.md final_tables.py $ALL --models $HELA --show head_A head_P --reps "$R"
 run heads.md final_tables.py $ALL --models $HELA --first 5 --show head_A head_P head_B head_F head_A_hlr1e-3 head_P_hlr1e-3 --reps "$R" --tex $O/heads.tex
 run claims.md claims.py $ALL --reps "$R"
 run ablations.md final_tables.py $ALL --models $HELA --first 5 --base head_V3cls --reps "$R" --tex $O/ablations.tex \
-    --show head_V3cls head_V3cold head_V3mean head_V3rand head_V3norel head_V3deep head_V3seen head_V3train
+    --show head_V3cls head_V3cold head_V3mean head_V3att head_V3rand head_V3norel head_V3deep head_V3seen head_V3train
 run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head_A head_F --reps "$R" --tex $O/encoders.tex
 run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R"
 for n in 250 1000; do
@@ -26,7 +26,7 @@ run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/pape
 run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs 1 --full A \
     --vs A A@50 P P@50 V1 --show A P V1 A@50 P@50 --tex $O/paper_tasks_1epoch.tex
 for e in 0 1; do        # which part does it (8.14): all epochs, one epoch
-    run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean --show A V3cls V3mean --tex $O/paper_parts_e$e.tex
+    run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean V3att --show A V3cls V3mean V3att --tex $O/paper_parts_e$e.tex
     run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A
 done
 run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl        # every head at its own best learning rate (8.13)

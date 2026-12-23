@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The claims about dual pooling v3 that were written down before its first test score (ablation_plan.md 8.11, D1-D9), from the result files.
+"""The claims about dual pooling v3 that were written down before its first test score (ablation_plan.md 8.11, D1-D9; V3att: 8.16), from the result files.
 
     python claims.py outputs/M outputs/V3 outputs/T1 outputs/T2 outputs/T3 [--models helabert_small_new helabert_base] [--ref head_V3]
                      [--reps 10000]
@@ -16,7 +16,7 @@ CLAIMS = [("D1", "beats the standard head", ["head_A"]),
           ("D2", "beats the other heads, each at its better learning rate", ["head_P", "head_B", "head_F", "head_A_hlr1e-3", "head_P_hlr1e-3"]),
           ("D3", "not only a solved head", ["head_V3cls"]),
           ("D4", "not only the architecture", ["head_V3cold"]),
-          ("D5", "both views count", ["head_V3mean", "head_V3rand"]),
+          ("D5", "both views count", ["head_V3mean", "head_V3att", "head_V3rand"]),
           ("D6", "relations need token-level comparison", ["head_V3norel"]),
           ("D7", "more depths do not help", ["head_V3deep"]),
           ("D8", "queries must not know the row's label", ["head_V3seen"]),
