@@ -43,6 +43,7 @@ from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warm
 from transformers.utils import logging as hf_logging  # noqa: E402
 
 import run_sinhala_glue as R  # noqa: E402
+import dual_pooling_em  # noqa: E402
 from dual_pooling_head import special_token_ids  # noqa: E402
 from lab_heads import HEADS, build_head  # noqa: E402
 from mixing import MIX_WEIGHTS, calibrated_loss, interpolate  # noqa: E402
@@ -67,6 +68,27 @@ LR, WD, WARMUP, EPOCHS, BATCH, CLIP = 2e-5, 1e-8, 0.06, 5, 32, 1.0
 PAPER_SEEDS, PAPER_HP = (42, 123, 456, 789, 1024), {  # Table 4: learning rate, epochs (base takes the place of the paper's large)
     "helabert_small_new": {"category": (1e-5, 10), "source": (5e-5, 3), "sentiment": (3e-5, 6), "style": (1e-5, 3)},
     "helabert_base": {"category": (3e-5, 3), "source": (5e-5, 3), "sentiment": (5e-6, 10), "style": (1e-5, 3)}}
+
+
+def solve_bytes(n, D):
+    """About the most memory that dual_pooling_em.ridge_loo takes for n rows of D features."""
+    return 8 * n * D * (2 + 3 * (D <= n)) + 8 * min(n, D) ** 2 * (4 if D <= n else 6)
+
+
+def solve_with_room(solve, limit=2e9):
+    """ridge_loo on the CPU when it needs more than `limit` bytes. The GPU is shared, and the 19,000 rows of the source task take 6 GB of it for a
+    few seconds with small_new and more with base. The algebra is in double precision either way (tests/check_solve_device.py)."""
+    def move(v, dev):
+        return v.to(dev) if torch.is_tensor(v) else tuple(move(x, dev) for x in v) if isinstance(v, tuple) else v
+
+    def solved(X, y, C, **options):
+        if X.is_cuda and solve_bytes(*X.shape) > limit:
+            return move(solve(X.cpu(), y.cpu(), C, **options), X.device)
+        return solve(X, y, C, **options)
+    return solved
+
+
+dual_pooling_em.ridge_loo = solve_with_room(dual_pooling_em.ridge_loo)
 
 
 def seed_all(s):
@@ -204,7 +226,7 @@ class Averages:
 
 def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
     """The network before training: a copy of the encoder and a new head from this seed; a head with a closed-form start is solved
-    on these rows. Solving needs up to 4 GB for a moment and the GPU is shared: without memory, wait and do all of it again."""
+    on these rows. Solving needs up to 2 GB for a moment and the GPU is shared: without memory, wait and do all of it again."""
     for left in range(R.SOLVE_TRIES - 1, -1, -1):
         seed_all(seed)
         try:

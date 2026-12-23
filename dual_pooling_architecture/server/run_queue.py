@@ -200,11 +200,10 @@ def need_mib(model, head, task):
 
 
 def lab_need(words):
-    """The same for a job of lab.py, from its arguments. Solving a head on many rows or long pairs is what takes the most."""
+    """The same for a job of lab.py, from its arguments (it solves large heads on the CPU)."""
     value = lambda option: words[words.index(option) + 1]                                                    # noqa: E731
     small = os.path.basename(value("--model").rstrip("/")) == "helabert_small_new"
-    solves = "V3" in value("--heads") and {"source", "sa", "nhp"} & set(value("--tasks").split(","))
-    return (4600 if small else 8000) if solves else 1600 if small else 5000
+    return 5000 if not small else 2300 if "V3" in value("--heads") else 1600
 
 
 def runners(pattern=RUNNER):
