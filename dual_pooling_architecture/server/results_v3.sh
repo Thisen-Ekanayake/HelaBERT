@@ -24,6 +24,7 @@ run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head
 run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R"
 for n in 250 1000; do
     run lc_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_A_n$n --show head_A_n$n head_P_n$n head_P_hlr1e-3_n$n --reps "$R" --tex $O/lc_$n.tex
+    run lc_zero_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_V3zero_n$n --show head_V3zero_n$n head_A_n$n head_P_n$n --reps "$R"        # 8.19
 done
 export PYTHONPATH=.
 run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex
