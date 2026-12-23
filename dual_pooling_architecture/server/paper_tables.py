@@ -93,14 +93,14 @@ def main_table(a):
 
 
 def difference_table(a, name, variants, first, sign):
-    """One line per variant: the difference on every task of small_new, its mean, and the mean on base (with the number of tasks if not all)."""
+    """One line per variant: for each encoder the difference on every task and its mean (with the number of tasks if not all are there). For a table over two columns."""
     rows, body = compare(FOLDERS, "head_V3", [h for h, _ in variants], a.reps, first), []
+    models = [m for m in MODELS if any(r["model"] == m for r in rows)]
     for h, label in variants:
         line = [label]
-        for m in MODELS:
+        for m in models:
             have = {r["task"]: r for r in rows if r["model"] == m and r["other"] == h}
-            if m == "helabert_small_new":
-                line += [signed(sign * have[t]["mean"], sure(have[t])) if t in have else "--" for t in TASKS]
+            line += [signed(sign * have[t]["mean"], sure(have[t])) if t in have else "--" for t in TASKS]
             if have:
                 v, s = pool(list(have.values()))
                 full = {"sa", "nhp", "sts"} if h == "head_V3norel" else set(TASKS)
@@ -110,8 +110,10 @@ def difference_table(a, name, variants, first, sign):
         if set(line[1:]) != {"--"}:
             body.append(rows_of(line))
     if body:
-        table(os.path.join(a.out, name), "@{}lrrrrrr@{}", r" & \multicolumn{5}{c}{Small} & Base \\" + "\n" + r"\cmidrule(lr){2-6}\cmidrule(l){7-7}" + "\n"
-              + " & ".join(["", *TASKS.values(), "mean", "mean"]), body)
+        lines = [(2 + 5 * i, 6 + 5 * i) for i in range(len(models))]
+        table(os.path.join(a.out, name), "@{}l" + "rrrrr" * len(models) + "@{}",
+              "".join(rf" & \multicolumn{{5}}{{c}}{{{MODELS[m]}}}" for m in models) + r" \\" + "\n" + "".join(rf"\cmidrule(lr){{{i}-{j}}}" for i, j in lines) + "\n"
+              + " & ".join(["", *[*TASKS.values(), "mean"] * len(models)]), body)
 
 
 def paper_table(a):
