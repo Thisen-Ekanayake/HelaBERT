@@ -31,6 +31,7 @@ for m in $HELA; do
     run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex &       # score after every epoch
 done
 run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl &
+run paper_tables.log repo/dual_pooling_architecture/server/paper_tables.py --out $O/tex --reps "$R" &       # the LaTeX tables of dual_pooling_v3.tex
 run runs.md summarize.py $ALL --ref head_V3 --vs head_A head_P &                        # restarts, best dev score, minutes per run of every head
 wait
 ls -l $O

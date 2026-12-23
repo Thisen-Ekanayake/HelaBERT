@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""The LaTeX tables of the paper section on dual pooling v3 (dual_pooling_v3.tex), from the result files.
+
+    python paper_tables.py --out results_v3/tex [--reps 10000]          in the main folder of the server (outputs/, v3/); PYTHONPATH=.
+
+main.tex      Sinhala-GLUE, ten runs: standard, default and v3 head on both encoders, with the mean over the tasks
+heads.tex     the other heads: v3 minus each of them, mean over the tasks
+parts.tex     ablations: what is lost when a part of v3 is taken out
+paper.tex     the four tasks of the paper after one epoch and after all epochs
+few.tex       250 and 1,000 training rows
+A star: p < 0.05 in all planned tests (ablation_plan.md, section 8): for a cell, paired t over the runs and bootstrap over the test rows, each after Holm over the
+table; for a mean, the same two tests of the mean (8.5); for the paper's tasks the corrected t (8.6). What has no runs yet is left out."""
+import argparse
+import json
+import os
+from collections import defaultdict
+
+import numpy as np
+
+import bootstrap
+from summarize import runs_by_index
+
+MODELS = {"helabert_small_new": "Small", "helabert_base": "Base"}
+TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
+PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
+FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
+HEADS = [("head_A", "Standard"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
+         ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
+PARTS = [("head_V3mean", "mean view only"), ("head_V3rand", "attention with random queries"), ("head_V3norel", "no token relations (pairs)"),
+         ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
+         ("head_V3cold", "random start, trained"), ("head_V3deep", "tokens of three depths")]
+
+
+def signed(x, sure=False, bold=False):
+    s = f"{x:+.2f}".replace("+", "{+}").replace("-", "{-}")
+    return "$" + (rf"\mathbf{{{s}}}" if bold else s) + ("^{*}" if sure else "") + "$"
+
+
+def scores(values):
+    """Scores of one row as LaTeX, the best in bold."""
+    top = max(round(v, 2) for v in values if v is not None)
+    return ["--" if v is None else rf"\textbf{{{v:.2f}}}" if round(v, 2) == top else f"{v:.2f}" for v in values]
+
+
+def sure(r):
+    return max(r["p_t_holm"], r["p_b_holm"]) < .05
+
+
+def pool(rows):
+    """(mean, significant in both tests) over some rows of one comparison."""
+    x = bootstrap.pooled(rows)
+    return x["mean"], max(x["p_t"], x["p_b"]) < .05
+
+
+def compare(folders, ref, others, reps, first=0):
+    return bootstrap.compare(argparse.Namespace(folders=folders, ref=ref, vs=others, reps=reps, seed=0, chunk=250, models=list(MODELS),
+                                                tasks=list(TASKS), first=first, shared=True))
+
+
+def table(path, spec, head, body):
+    with open(path, "w") as f:
+        f.write(f"\\begin{{tabular}}{{{spec}}}\n\\toprule\n{head} \\\\\n\\midrule\n" + "\n".join(body) + "\n\\bottomrule\n\\end{tabular}\n")
+    print(f"\n% {path}\n" + open(path).read(), end="")
+
+
+def rows_of(cells):
+    return " & ".join(cells) + r" \\"
+
+
+def main_table(a):
+    rows, res = compare(FOLDERS, "head_V3", ["head_A", "head_P"], a.reps), bootstrap.read(FOLDERS, 0)
+    by, body = {(r["model"], r["task"], r["other"]): r for r in rows}, []
+    for m in MODELS:
+        have = [t for t in TASKS if (m, t, "head_A") in by and (m, t, "head_P") in by]
+        if not have:
+            continue
+        body += [r"\midrule"] if body else []
+        mean = lambda t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))                   # noqa: E731, B023
+        for t in have:
+            body.append(rows_of([MODELS[m] if t == have[0] else "", TASKS[t], *scores([mean(t, h) for h in ("head_A", "head_P", "head_V3")]),
+                                 *(signed(by[m, t, h]["mean"], sure(by[m, t, h])) for h in ("head_A", "head_P"))]))
+        body.append(rows_of(["", r"\emph{mean}", *scores([float(np.mean([mean(t, h) for t in have])) for h in ("head_A", "head_P", "head_V3")]),
+                             *(signed(*pool([by[m, t, h] for t in have])) for h in ("head_A", "head_P"))]))
+    table(os.path.join(a.out, "main.tex"), "@{}llrrrrr@{}", r"Encoder & Task & Standard & Default & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
+
+
+def difference_table(a, name, variants, first, sign):
+    """One line per variant: the difference on every task of small_new, its mean, and the mean on base (with the number of tasks if not all)."""
+    rows, body = compare(FOLDERS, "head_V3", [h for h, _ in variants], a.reps, first), []
+    for h, label in variants:
+        line = [label]
+        for m in MODELS:
+            have = {r["task"]: r for r in rows if r["model"] == m and r["other"] == h}
+            if m == "helabert_small_new":
+                line += [signed(sign * have[t]["mean"], sure(have[t])) if t in have else "--" for t in TASKS]
+            if have:
+                v, s = pool(list(have.values()))
+                full = {"sa", "nhp", "sts"} if h == "head_V3norel" else set(TASKS)
+                line.append(signed(sign * v, s) + ("" if set(have) == full else rf"~({len(have)})"))
+            else:
+                line.append("--")
+        if set(line[1:]) != {"--"}:
+            body.append(rows_of(line))
+    if body:
+        table(os.path.join(a.out, name), "@{}lrrrrrr@{}", r" & \multicolumn{5}{c}{Small} & Base \\" + "\n" + r"\cmidrule(lr){2-6}\cmidrule(l){7-7}" + "\n"
+              + " & ".join(["", *TASKS.values(), "mean", "mean"]), body)
+
+
+def paper_table(a):
+    from paper_report import corrected_t, holm
+    R = defaultdict(dict)                                                       # (protocol, model, task) -> (head, run) -> record
+    for fn in a.paper:
+        for r in map(json.loads, open(fn)):
+            task, _, mode = r["task"].partition(":")
+            R[mode, r["model"], task][r["head"], r["run"]] = r
+    heads, modes, body = ("A", "V1", "V3"), ("paper-e1", "paper"), []
+    value = lambda c, h, i: 100 * R[c][h, i]["last"]                                                         # noqa: E731
+
+    def difference(cells, h):
+        """V3 - h, averaged over the cells per seed: mean and corrected p."""
+        seeds = [i for i in range(5) if all((x, i) in R[c] for c in cells for x in ("V3", h))]
+        r = [next(iter(R[c].values())) for c in cells]
+        mean, _, _, p = corrected_t([float(np.mean([value(c, "V3", i) - value(c, h, i) for c in cells])) for i in seeds],
+                                    float(np.mean([x["n_test"] / x["n_train"] for x in r])))
+        return mean, p
+    full = [(m, t) for m in MODELS for t in PAPER if all(len([1 for i in range(5) if (h, i) in R[mode, m, t]]) == 5 for h in heads for mode in modes)]
+    if not full:
+        return
+    p = {(mode, h): dict(zip(full, holm([difference([(mode, *c)], h)[1] for c in full]))) for mode in modes for h in ("A", "V1")}
+    for m in MODELS:
+        have = [t for q, t in full if q == m]
+        body += [r"\midrule"] if body and have else []
+        for t in have + ["mean"] * (len(have) > 1):
+            line = [MODELS[m] if t == have[0] else "", PAPER.get(t, r"\emph{mean}")]
+            for mode in modes:
+                cells = [(mode, m, x) for x in (have if t == "mean" else [t])]
+                line += scores([float(np.mean([value(c, h, i) for c in cells for i in range(5)])) for h in heads])
+                for h in ("A", "V1"):
+                    d, q = difference(cells, h)
+                    line.append(signed(d, (q if t == "mean" else p[mode, h][m, t]) < .05))
+            body.append(rows_of(line))
+    table(os.path.join(a.out, "paper.tex"), "@{}llrrrrrrrrrr@{}", r" & & \multicolumn{5}{c}{One epoch} & \multicolumn{5}{c}{All epochs} \\" + "\n"
+          + r"\cmidrule(lr){3-7}\cmidrule(l){8-12}" + "\n" + "Encoder & Task" + r" & Standard & Published & Ours & $\Delta$ Std. & $\Delta$ Publ." * 2, body)
+
+
+def few_table(a):
+    body = []
+    for n in (250, 1000):
+        ref, others = f"head_V3_n{n}", [f"head_A_n{n}", f"head_P_n{n}", f"head_P_hlr1e-3_n{n}"]
+        rows = compare(["outputs/LC"], ref, others, a.reps)
+        res = bootstrap.read(["outputs/LC"], 0)
+        for m in MODELS:
+            have = [t for t in TASKS if all(h in res.get((m, t), {}) for h in [ref, *others])]
+            if len(have) < len(TASKS):
+                continue
+            mean = lambda t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))               # noqa: E731, B023
+            default = max(others[1:], key=lambda h: np.mean([mean(t, h) for t in have]))                   # the better of its two learning rates
+            by = {(r["task"], r["other"]): r for r in rows if r["model"] == m}
+            body += [r"\midrule"] if body else []
+            for t in have + ["mean"]:
+                some = have if t == "mean" else [t]
+                line = [f"{n:,}".replace(",", "{,}") if t == have[0] else "", TASKS.get(t, r"\emph{mean}"),
+                        *scores([float(np.mean([mean(x, h) for x in some])) for h in (others[0], default, ref)])]
+                for h in (others[0], default):
+                    line.append(signed(*pool([by[x, h] for x in some])) if t == "mean" else signed(by[t, h]["mean"], sure(by[t, h])))
+                body.append(rows_of(line))
+    if body:
+        table(os.path.join(a.out, "few.tex"), "@{}rlrrrrr@{}", r"Rows & Task & Standard & Default & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default="results_v3/tex")
+    ap.add_argument("--reps", type=int, default=10000)
+    ap.add_argument("--paper", nargs="*", default=[])
+    a = ap.parse_args()
+    if not a.paper:
+        import glob
+        a.paper = sorted(glob.glob("v3/paper_*.jsonl"))
+    os.makedirs(a.out, exist_ok=True)
+    main_table(a)
+    difference_table(a, "heads.tex", HEADS, 5, 1)
+    difference_table(a, "parts.tex", PARTS, 5, -1)
+    paper_table(a)
+    few_table(a)
+
+
+if __name__ == "__main__":
+    main()
