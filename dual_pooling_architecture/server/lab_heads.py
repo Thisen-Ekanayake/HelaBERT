@@ -415,13 +415,18 @@ HEADS = {
     "EM_none_s": (EM, dict(em_tok=False, em_rel=False, one_se=True)),
     "EM3_loo": (EM, dict(rounds=3, sharp="loo")),
     "EM_cold": (EM, dict(cold=True)),                   # control: closed-form attention, random classifier
+    # trained classifiers that start as the best constant prediction (ablation_plan.md 8.21); Zb = V3zerob
+    "Qb": (EM, dict(rounds=2, one_se=True, honest=True, cold="const", freeze="query")),              # solved queries, fixed
+    "Qbt": (EM, dict(rounds=2, one_se=True, honest=True, cold="const")),                             # solved queries, trained along
+    "Mb": (EM, dict(one_se=True, cold="const", em_tok=False, em_rel=False)),                         # mean views only
     **{k: (EM, v) for k, v in EM_VARIANTS.items()},     # V3 (= Zh) and its ablations, as in the final module
 }
 
 
 def build_head(name, H, C, pair, cfg):
-    """"<head>@<m>" is the same head with m times the learning rate for the head's parameters."""
-    key, _, mult = name.partition("@")
+    """"<head>@<m>" is the same head with m times the learning rate for the head's parameters, "<head>+b" the same head with its last bias set to fit the
+    mean target (lab.set_intercept; regression only)."""
+    key, _, mult = name.replace("+b", "").partition("@")
     cls, kw = HEADS[key]
     head = cls(H, C, pair, cfg, **kw)
     if mult:

@@ -24,7 +24,7 @@ TASKS = {"category": "News category", "source": "News source", "sentiment": "Sen
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
 NAMES = {"A": "standard", "P": "HF default", "V1": "dual, published", "F": "dual v2.1", "A_warm": "standard + start",
          "A@50": "standard, 50x head rate", "P@50": "HF default, 50x head rate",
-         "A0": "standard, zero start", "V3zero": "v3, zero start", "V3": "v3", "V3cls": "standard, solved", "V3mean": "v3, mean view only", "V3att": "v3, attention view only"}
+         "A0": "standard, zero start", "V3zero": "v3, zero start", "V3zerob": "v3, zero start + intercept", "V3": "v3", "V3cls": "standard, solved", "V3mean": "v3, mean view only", "V3att": "v3, attention view only"}
 
 
 def collapsed(r):

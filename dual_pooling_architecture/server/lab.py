@@ -224,6 +224,16 @@ class Averages:
                 for k, c in self.curves.items()}
 
 
+def set_intercept(net, ids, y, batcher, budget):
+    """Moves the last bias of a regression head so that the mean output on (up to 1,024) train rows is the mean target. A bias moves by less than 0.01 in a run, so
+    a trained head otherwise starts, and its encoder has to begin, with an offset as large as the mean of the target (ablation_plan.md 8.20)."""
+    last = [m for m in net.head.modules() if isinstance(m, torch.nn.Linear)][-1]
+    if last.out_features != 1:
+        raise ValueError("+b is for regression heads")
+    with torch.no_grad():
+        last.bias += float(np.mean(y)) - float(predict(net, ids[:1024], batcher, budget).mean())
+
+
 def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
     """The network before training: a copy of the encoder and a new head from this seed; a head with a closed-form start is solved
     on these rows. Solving needs up to 2 GB for a moment and the GPU is shared: without memory, wait and do all of it again."""
@@ -233,6 +243,8 @@ def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
             net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
             if getattr(net.head, "warm", False):
                 net.head.warm_start(net, ids, y, batcher, task, a.budget * 2)
+            if "+b" in head_name:
+                set_intercept(net, ids, y, batcher, a.budget * 4)
             return net
         except RuntimeError as e:
             if not left or not (isinstance(e, torch.cuda.OutOfMemoryError) or "cusolver" in str(e)):

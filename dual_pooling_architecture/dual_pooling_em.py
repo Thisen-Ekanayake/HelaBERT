@@ -27,7 +27,9 @@ fit_start(): M-step: ridge classifier on [c ; every m]; its class directions del
     rows chooses the ridge penalty and the round, so nothing is tuned by hand and no dev or test row is used.
     `honest`: train row i is read with the queries fitted without row i (exact, no refit). Otherwise its own label would steer
     its attention, its features would look better than those of new texts, and the leave-one-out loss would be too low.
-    `freeze`: the head's parameters stop requiring gradients; only the encoder is trained from here on.
+    `freeze`: the head's parameters stop requiring gradients; only the encoder is trained from here on ("query": the queries only).
+    `cold`: the classifier is not solved but trained: from its random start (True), from zero ("zero"), or from the best constant
+    prediction, weights at zero and the intercept at the mean target or the log class shares ("const").
 
     tok = AutoTokenizer.from_pretrained(path)
     model = EMDualPoolingClassifier.from_pretrained(path, num_labels=3, pair=True, tokenizer=tok, **EM_VARIANTS["V3"]).cuda()
@@ -62,6 +64,7 @@ EM_VARIANTS = {
     "V3train": dict(V3, freeze=False),                                      # the fitted head is trained like any other
     "V3cold": dict(V3, rand_q=True, cold=True, rounds=1, freeze=False),     # the architecture alone: random start, trained
     "V3zero": dict(V3, rand_q=True, cold="zero", rounds=1, freeze=False),   # the same with the classifier starting at zero
+    "V3zerob": dict(V3, rand_q=True, cold="const", rounds=1, freeze=False),  # weights at zero, intercept at the best constant prediction
 }
 
 
@@ -322,14 +325,17 @@ class EMDualPoolingHead(nn.Module):
         self.sd.copy_(sd)
         for j in self.query:
             self.query[j].copy_(k * unit[j])
-        if not self.cold:                                                   # cold (control): the classifier is not solved; it keeps its
-            self.out.weight.copy_(W)                                        # random start, or starts at zero (cold="zero")
+        if not self.cold:                                                   # cold: the classifier is not solved; it keeps its random start,
+            self.out.weight.copy_(W)                                        # or starts at zero, or as the best constant prediction
             self.out.bias.copy_(b)
-        elif self.cold == "zero":
+        elif self.cold in ("zero", "const"):
             self.out.weight.zero_()
             self.out.bias.zero_()
-        for p in self.parameters():                                         # freeze: from here on only the encoder is trained
-            p.requires_grad_(not self.freeze)
+            if self.cold == "const":
+                share = y.double().mean() if self.C == 1 else (torch.bincount(y, minlength=self.C) / len(y)).clamp(min=1e-6).log()
+                self.out.bias.copy_(share if self.C == 1 else share - share.mean())
+        for name, p in self.named_parameters():                             # freeze: from here on only the encoder (and the classifier) is trained
+            p.requires_grad_(not (self.freeze is True or self.freeze == "query" and name.startswith("query")))
         self.info.update(info, sharp=k)
         if dev.type == "cuda":
             torch.cuda.empty_cache()

@@ -22,7 +22,7 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V3": "v3",
          "head_V3cls": "standard + closed-form start", "head_V3cold": "v3, random start", "head_V3mean": "v3, mean views only",
-         "head_V3att": "v3, attention views only", "head_V3zero": "v3, zero start", "head_A0": "standard, zero start",
+         "head_V3att": "v3, attention views only", "head_V3zero": "v3, zero start", "head_V3zerob": "v3, zero start + intercept", "head_A0": "standard, zero start",
          "head_V3rand": "v3, random queries", "head_V3norel": "v3, no relations", "head_V3deep": "v3, three depths",
          "head_V3seen": "v3, queries see the label", "head_V3train": "v3, trained head",
          "head_A_hlr1e-3": "standard, 50x head rate", "head_P_hlr1e-3": "HF default, 50x head rate"}

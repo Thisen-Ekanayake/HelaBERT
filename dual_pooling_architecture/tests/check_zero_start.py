@@ -1,5 +1,5 @@
-"""Heads that start at zero (A0, V3zero; ablation_plan.md 8.19). (1) The start: all logits 0, no gradient for the encoder and the queries, one for the
-classifier; one AdamW step then moves every entry of the classifier by the learning rate; saving and loading. (2) --frozen TASK (GPU): what the head alone
+"""Heads that start at zero (A0, V3zero, V3zerob; ablation_plan.md 8.19, 8.20). (1) The start: the same logits for every row (0, for V3zerob the best constant prediction),
+no gradient for the encoder and the queries, one for the classifier; one AdamW step then moves every entry of the classifier by the learning rate; saving and loading. (2) --frozen TASK (GPU): what the head alone
 learns at the benchmark's learning rate while the encoder stays as pre-trained: from a random start, from zero, and solved. Train and dev rows of split 0 only.
 --rates 1,2,5: the same with the head's learning rate times these numbers (all views only)."""
 import os, sys, tempfile, warnings; warnings.filterwarnings("ignore")
@@ -22,22 +22,24 @@ def rows(task, n=None, longest=96):
 if "--frozen" not in sys.argv:
     for task in ("sts", "old"):
         ids, y, pair, C = rows(task, 160)
-        for head in ("A0", "V3zero"):
+        for head in ("A0", "V3zero", "V3zerob"):
             torch.manual_seed(0)
             if head == "A0":
                 m = DualPoolingClassifier.from_pretrained(P, num_labels=C, tokenizer=tok, **VARIANTS["A0"]); W = m.head.classifier
             else:
-                m = EMDualPoolingClassifier.from_pretrained(P, num_labels=C, pair=pair, tokenizer=tok, **EM_VARIANTS["V3zero"]); m.fit_start(ids[:128], y[:128], tok.pad_token_id, fp16=False); W = m.head.out
+                m = EMDualPoolingClassifier.from_pretrained(P, num_labels=C, pair=pair, tokenizer=tok, **EM_VARIANTS[head]); m.fit_start(ids[:128], y[:128], tok.pad_token_id, fp16=False); W = m.head.out
             e = tok.pad({"input_ids": ids[128:144]}, return_tensors="pt"); yb = torch.tensor(y[128:144], dtype=torch.float if C == 1 else torch.long)
             opt = torch.optim.AdamW(m.parameters(), lr=2e-5, eps=1e-8, weight_decay=1e-8); m.train(); before = {n: p.detach().clone() for n, p in m.named_parameters()}
             out = m(e["input_ids"], e["attention_mask"], labels=yb); out.loss.backward()
-            zero = not out.logits.any(); enc = max(p.grad.abs().max().item() for p in m.encoder.parameters() if p.grad is not None); own = W.weight.grad.abs().max().item(); opt.step()
+            const = torch.zeros(C) if head != "V3zerob" else torch.tensor(y[:128]).float().mean()[None] if C == 1 else torch.tensor([y[:128].count(k) / 128 for k in range(C)])
+            got = out.logits.float().softmax(-1) if head == "V3zerob" and C > 1 else out.logits; zero = torch.allclose(got.float(), const.float().expand_as(got), atol=1e-6)      # the constant: mean target, class shares
+            enc = max(p.grad.abs().max().item() for p in m.encoder.parameters() if p.grad is not None); own = W.weight.grad.abs().max().item(); opt.step()
             step = W.weight.detach().abs(); still = max((p - before[n]).abs().max().item() for n, p in m.named_parameters() if n.startswith("encoder.") or "query" in n)
             opt.zero_grad(); m(e["input_ids"], e["attention_mask"], labels=yb).loss.backward(); enc2 = max(p.grad.abs().max().item() for p in m.encoder.parameters() if p.grad is not None)
             m.eval(); z = m(e["input_ids"], e["attention_mask"]).logits
             with tempfile.TemporaryDirectory() as d:
                 m.save_pretrained(d); same = torch.equal(type(m).from_pretrained(d).eval()(e["input_ids"], e["attention_mask"]).logits, z)
-            print(f"{task} {head}: logits zero {zero}, gradient of the encoder {enc:.1e}, of the classifier {own:.1e}; first step: classifier moved by {step.min():.2e} to {step.max():.2e} (rate 2e-5), encoder and queries by {still:.1e}; second step: gradient of the encoder {enc2:.1e}; reloaded the same {same}")
+            print(f"{task} {head}: logits as they should be {zero} ({got[0].tolist()}), gradient of the encoder {enc:.1e}, of the classifier {own:.1e}; first step: classifier moved by {step.min():.2e} to {step.max():.2e} (rate 2e-5), encoder and queries by {still:.1e}; second step: gradient of the encoder {enc2:.1e}; reloaded the same {same}")
             assert zero and enc == 0 and own > 0 and still < 1e-9 and enc2 > 0 and same and step.max() < 2.01e-5
 else:
     from sklearn.metrics import f1_score
