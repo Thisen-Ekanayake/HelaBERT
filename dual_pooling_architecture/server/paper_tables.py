@@ -25,7 +25,7 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
-LAB = ["outputs/S"]                                                             # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24)
+LAB = ["outputs/S2"]                                    # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24), without the collapsed runs of the larger encoders (8.26)
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
 SEEDS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_P", "Default"), ("head_V1", "Dual pooling, published"), ("head_V3zerob", "Ours, zero start, trained")]

@@ -42,6 +42,11 @@ if [ -s v3/glue_b.jsonl ]; then
 fi
 if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in every run (8.22, 8.24): lab runs in the folder format of the harness
     nice python repo/dual_pooling_architecture/server/lab_outputs.py v3/seeds_*.jsonl --out outputs/S > $O/seeds_runs.log
+    nice python repo/dual_pooling_architecture/server/lab_outputs.py v3/seeds_*.jsonl --out outputs/S2 --skip-failed helabert_base sinbert_small xlm_roberta_base > $O/seeds_ok_runs.log
+    run seeds_ok.md final_tables.py outputs/S2 --models $HELA --show head_A head_P head_V1 head_V3clsz head_V3zerob --reps "$R"        # without the runs that collapsed (8.26)
+    run seeds_ok_claims.md claims.py outputs/S2 --reps "$R"
+    run seeds_ok_zero.md final_tables.py outputs/S2 --models $HELA --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_A head_P head_V1 --reps "$R"
+    run seeds_ok_encoders.md final_tables.py outputs/S2 --models sinbert_small xlm_roberta_base --show head_A head_P head_V3zerob --reps "$R"
     run seeds.md final_tables.py outputs/S --models $HELA --show head_A head_P head_V1 head_V3clsz head_V3zerob --reps "$R" --tex $O/seeds.tex
     run seeds_claims.md claims.py outputs/S --reps "$R"
     run seeds_zero.md final_tables.py outputs/S --models $HELA --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_A head_P head_V1 --reps "$R"

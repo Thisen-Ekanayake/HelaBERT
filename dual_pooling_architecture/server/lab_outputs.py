@@ -2,15 +2,18 @@
 """Writes runs of lab.py --test in the folder format of eval/run_sinhala_glue.py, so that bootstrap.py, final_tables.py and claims.py read them like harness runs.
 
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S        ->  outputs/S/head_<head>/<model>/<task>/results.json and run<i>/test_predictions.json
+    python lab_outputs.py v3/seeds_*.jsonl --out outputs/S2 --skip-failed helabert_base        the same without the failed runs of these encoders (ablation_plan.md 8.26)
 
 Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. Names as in the harness: a head X@50 becomes X_hlr1e-3, runs on N training
 rows with a fixed number of steps (task sts:250s500) get the ending _n250. The outputs in the records have five decimals, so a test
 Spearman is computed again from them; it has to agree with the recorded one to 1e-4. Written again from scratch each time. The lab has no restart rule:
-the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted."""
+the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted.
+A constant prediction has Spearman 0 here, as in lab.py. In a failed run on STS the outputs may differ by less than their five decimals: there the recomputed score counts."""
 import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import warnings
 from collections import defaultdict
@@ -37,7 +40,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--skip-failed", nargs="*", default=[], help="encoders whose failed runs are left out")
     a = ap.parse_args()
+    if os.path.isdir(a.out) and os.path.basename(os.path.normpath(a.out)).startswith("S"):
+        shutil.rmtree(a.out)                                                      # only ever this script's own output
     cells, gold, bars = defaultdict(dict), {}, {}
     for r in (json.loads(x) for f in a.files for x in open(f)):
         few = re.fullmatch(r"(\w+)(?::(\d+)s\d+)?", r["task"])
@@ -55,18 +61,24 @@ def main():
         folder, out = os.path.join(a.out, f"head_{head}", model, task), []
         for i, r in sorted(runs.items()):
             pred = [z[0] if kind == "reg" else labels[max(range(len(z)), key=z.__getitem__)] for z in r["test_out"]]
-            test = float((G.spearman_corr if kind == "reg" else G.macro_f1)(gold[task], pred))
-            if abs(test - r["test"]) > 1e-4:
+            failed = not r["dev"] >= bars[task][i]                                 # nan counts as failed
+            if failed and model in a.skip_failed:
+                print(f"left out: {model} {task} {head} run {i}, best dev {100 * r['dev']:.1f}, test {100 * r['test']:.1f}")
+                continue
+            test = float((G.spearman_corr if kind == "reg" else G.macro_f1)(gold[task], pred)) if len(set(pred)) > 1 or kind != "reg" else 0.0
+            if abs(test - r["test"]) > (0.1 if failed and kind == "reg" else 1e-4):
                 raise SystemExit(f"{model} {task} {head} run {i}: {test} from the outputs, {r['test']} in the record")
             os.makedirs(os.path.join(folder, f"run{i}"), exist_ok=True)
             with open(os.path.join(folder, f"run{i}/test_predictions.json"), "w") as f:
                 json.dump({"pred": pred}, f)
             out.append({"run": i, "split_seed": 777 * i, "seed": r["seed"], "attempt": 0, "dir": f"run{i}", "test": {metric: test},
                         "best_dev": {"step": r["step"], metric: r["dev"]}, "minutes": r["min"], "n_head_params": r["head_params"]})
+        if not out:
+            continue
         with open(os.path.join(folder, "results.json"), "w") as f:
             json.dump({"task": task, "model": model, "metric": metric, "runs": out}, f, indent=1)
-        low = [x["run"] for x in out if not x["best_dev"][metric] >= bars[task][x["run"]]]                      # nan counts as failed
-        print(f"{model} {task} {head}: {len(out)} runs, test {100 * sum(x['test'][metric] for x in out) / len(out):.2f}, failed runs {low or 'none'}")
+        low = [x["run"] for x in out if not x["best_dev"][metric] >= bars[task][x["run"]]]
+        print(f"{model} {task} {head}: {len(out)} runs, test {100 * sum(x['test'][metric] for x in out) / max(len(out), 1):.2f}, failed runs {low or 'none'}")
 
 
 if __name__ == "__main__":

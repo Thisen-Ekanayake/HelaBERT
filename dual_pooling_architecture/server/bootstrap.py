@@ -98,7 +98,8 @@ class Spearman:
         self.gold_ranks, self.pred_ranks = gold_ranks, Ranks(np.asarray(pred, dtype=float))
 
     def __call__(self, W, gold_r=None):
-        return w_pearson(self.gold_ranks(W) if gold_r is None else gold_r, self.pred_ranks(W), W)
+        r = w_pearson(self.gold_ranks(W) if gold_r is None else gold_r, self.pred_ranks(W), W)
+        return np.where(np.isfinite(r), r, 0.0)  # a constant prediction (a collapsed run, lab only) has no correlation
 
 
 # ------------------------------------------------------------------ statistics
@@ -159,7 +160,7 @@ def compare(a):
         n = len(gold)
         metric = heads[a.ref][0]["metric"]
         reg = metric == "spearman_corr"
-        harness = rsg.spearman_corr if reg else rsg.macro_f1
+        harness = (lambda g, p: rsg.spearman_corr(g, p) if len(set(p)) > 1 else 0.0) if reg else rsg.macro_f1
         gold_ranks = Ranks(np.asarray(gold, dtype=float)) if reg else None
 
         # every needed (head, run): predictions of the kept attempt, test score checked against results.json
