@@ -142,19 +142,23 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
 
 def start_table(a):
     """How the head starts (rows) times what it reads: the same start for the [CLS] state alone and for all views of our head, and the difference. Small from the harness, base
-    from the lab, the first five runs."""
+    from the lab, the first five runs; without the collapsed runs there (8.26), so every cell is over the runs in which neither of its two heads collapsed."""
     body = []
     for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", LAB)):
         if not os.path.isdir(folders[0]):
             continue
         res = bootstrap.read(folders, 5)
         for start, one, all_views in STARTS:
-            if not all(h in res.get((m, t), {}) and len(res[m, t][h][0]["runs"]) >= 5 for t in TASKS for h in (one, all_views)):
+            if not all(h in res.get((m, t), {}) for t in TASKS for h in (one, all_views)):
+                continue
+            runs = {(t, h): runs_by_index(res[m, t][h][0]) for t in TASKS for h in (one, all_views)}
+            both = {t: sorted(set(runs[t, one]) & set(runs[t, all_views])) for t in TASKS}
+            if min(map(len, both.values())) < (5 if m == "helabert_small_new" else 3):
                 continue
             by = {r["task"]: r for r in compare(folders, all_views, [one], a.reps, 5) if r["model"] == m}
             heading(body, f"{MODELS[m]}, {start}", 6)
             for h, label in (one, r"\texttt{[CLS]}"), (all_views, "all views"):
-                v = [float(np.mean(list(runs_by_index(res[m, t][h][0]).values()))) for t in TASKS]
+                v = [float(np.mean([runs[t, h][i] for i in both[t]])) for t in TASKS]
                 body.append(rows_of([label, *(f"{x:.2f}" for x in [*v, float(np.mean(v))])]))
             body.append(rows_of(["difference", *(signed(by[t]["mean"], sure(by[t])) for t in TASKS), signed(*pool(list(by.values())))]))
     if body:

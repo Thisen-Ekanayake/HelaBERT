@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The claims about dual pooling v3 that were written down before its first test score (ablation_plan.md 8.11, D1-D9), and four later ones, each written before its test runs (V3att: 8.16; D10: 8.19; D10b: 8.20; D11: 8.23), from the result files.
+"""The claims about dual pooling v3 that were written down before its first test score (ablation_plan.md 8.11, D1-D9), and four later ones, each written before its test runs (V3att: 8.16; D10: 8.19; D10b: 8.20; D11: 8.23, with v2.1 on base: 8.25), from the result files.
 
     python claims.py outputs/M outputs/V3 outputs/T1 outputs/T2 outputs/T3 [--models helabert_small_new helabert_base] [--ref head_V3]
                      [--reps 10000]
@@ -24,7 +24,7 @@ CLAIMS = [("D1", "beats the standard head", ["head_A"]),
           ("D9", "the solved head should not be trained further", ["head_V3train"]),
           ("D10", "solving counts, not only a start that is not random", ["head_V3zero"]),
           ("D10b", "the same against a zero start with its intercept", ["head_V3zerob"]),
-          ("D11", "beats the standard head that starts in the best simple way", ["head_V3clsz"])]
+          ("D11", "beats other heads that start in the best simple way", ["head_V3clsz", "head_F+z"])]
 
 
 def main():
