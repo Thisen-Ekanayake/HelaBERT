@@ -348,7 +348,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
             step += 1
             if step % task.eval_steps == 0:
                 evaluate()
-        evaluate(epoch_end=True)                                            # as the harness does
+        if not getattr(a, "eval_steps_only", False) or ep + 1 == epochs:
+            evaluate(epoch_end=True)                                        # as the harness does
         if ep + 1 in refits:                                                # --refit: solve the head again on the features as they are now
             net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 2)
             for p in net.head.parameters():
@@ -468,6 +469,7 @@ def main():
     ap.add_argument("--mix", action="store_true", help="also score the mixture of the start and the best checkpoint")
     ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
+    ap.add_argument("--eval-steps-only", action="store_true", help="score dev every 50 steps (STS: 38) and at the end, not after every epoch (few rows: 7 steps)")
     ap.add_argument("--lr", type=float, default=0, help="peak learning rate of the whole model instead of 2e-5 (not with --paper)")
     ap.add_argument("--refit", default="", help="solve heads with a closed-form start again after these epochs, e.g. 1 or 1,2")
     ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
