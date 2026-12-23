@@ -1,4 +1,4 @@
-"""Heads that start at zero (A0, V3zero, V3zerob; ablation_plan.md 8.19, 8.20). (1) The start: the same logits for every row (0, for V3zerob the best constant prediction),
+"""Heads that start at zero (A0, V3zero, V3zerob, V3clsz; ablation_plan.md 8.19, 8.20, 8.23). (1) The start: the same logits for every row (0, for the last two the best constant prediction),
 no gradient for the encoder and the queries, one for the classifier; one AdamW step then moves every entry of the classifier by the learning rate; saving and loading. (2) --frozen TASK (GPU): what the head alone
 learns at the benchmark's learning rate while the encoder stays as pre-trained: from a random start, from zero, and solved. Train and dev rows of split 0 only.
 --rates 1,2,5: the same with the head's learning rate times these numbers (all views only)."""
@@ -22,7 +22,7 @@ def rows(task, n=None, longest=96):
 if "--frozen" not in sys.argv:
     for task in ("sts", "old"):
         ids, y, pair, C = rows(task, 160)
-        for head in ("A0", "V3zero", "V3zerob"):
+        for head in ("A0", "V3zero", "V3zerob", "V3clsz"):
             torch.manual_seed(0)
             if head == "A0":
                 m = DualPoolingClassifier.from_pretrained(P, num_labels=C, tokenizer=tok, **VARIANTS["A0"]); W = m.head.classifier
@@ -31,8 +31,8 @@ if "--frozen" not in sys.argv:
             e = tok.pad({"input_ids": ids[128:144]}, return_tensors="pt"); yb = torch.tensor(y[128:144], dtype=torch.float if C == 1 else torch.long)
             opt = torch.optim.AdamW(m.parameters(), lr=2e-5, eps=1e-8, weight_decay=1e-8); m.train(); before = {n: p.detach().clone() for n, p in m.named_parameters()}
             out = m(e["input_ids"], e["attention_mask"], labels=yb); out.loss.backward()
-            const = torch.zeros(C) if head != "V3zerob" else torch.tensor(y[:128]).float().mean()[None] if C == 1 else torch.tensor([y[:128].count(k) / 128 for k in range(C)])
-            got = out.logits.float().softmax(-1) if head == "V3zerob" and C > 1 else out.logits; zero = torch.allclose(got.float(), const.float().expand_as(got), atol=1e-6)      # the constant: mean target, class shares
+            const = torch.zeros(C) if head in ("A0", "V3zero") else torch.tensor(y[:128]).float().mean()[None] if C == 1 else torch.tensor([y[:128].count(k) / 128 for k in range(C)])
+            got = out.logits.float().softmax(-1) if head in ("V3zerob", "V3clsz") and C > 1 else out.logits; zero = torch.allclose(got.float(), const.float().expand_as(got), atol=1e-6)      # the constant: mean target, class shares
             enc = max(p.grad.abs().max().item() for p in m.encoder.parameters() if p.grad is not None); own = W.weight.grad.abs().max().item(); opt.step()
             step = W.weight.detach().abs(); still = max((p - before[n]).abs().max().item() for n, p in m.named_parameters() if n.startswith("encoder.") or "query" in n)
             opt.zero_grad(); m(e["input_ids"], e["attention_mask"], labels=yb).loss.backward(); enc2 = max(p.grad.abs().max().item() for p in m.encoder.parameters() if p.grad is not None)

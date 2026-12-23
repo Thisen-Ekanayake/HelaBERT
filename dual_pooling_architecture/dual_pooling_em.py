@@ -65,6 +65,7 @@ EM_VARIANTS = {
     "V3cold": dict(V3, rand_q=True, cold=True, rounds=1, freeze=False),     # the architecture alone: random start, trained
     "V3zero": dict(V3, rand_q=True, cold="zero", rounds=1, freeze=False),   # the same with the classifier starting at zero
     "V3zerob": dict(V3, rand_q=True, cold="const", rounds=1, freeze=False),  # weights at zero, intercept at the best constant prediction
+    "V3clsz": dict(V3, tok=(), rel=(), cold="const", rounds=1, freeze=False),  # the standard head started in this way
 }
 
 

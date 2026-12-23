@@ -226,12 +226,17 @@ class Averages:
 
 def set_intercept(net, ids, y, batcher, budget):
     """Moves the last bias of a regression head so that the mean output on (up to 1,024) train rows is the mean target. A bias moves by less than 0.01 in a run, so
-    a trained head otherwise starts, and its encoder has to begin, with an offset as large as the mean of the target (ablation_plan.md 8.20)."""
+    a trained head otherwise starts, and its encoder has to begin, with an offset as large as the mean of the target (ablation_plan.md 8.20). For classes only
+    if the weights are zero: the centred log class shares."""
     last = [m for m in net.head.modules() if isinstance(m, torch.nn.Linear)][-1]
-    if last.out_features != 1:
-        raise ValueError("+b is for regression heads")
+    if last.out_features > 1 and last.weight.any():
+        raise ValueError("+b is for regression heads and for heads that start at zero")
     with torch.no_grad():
-        last.bias += float(np.mean(y)) - float(predict(net, ids[:1024], batcher, budget).mean())
+        if last.out_features > 1:
+            share = torch.bincount(torch.as_tensor(np.asarray(y)), minlength=last.out_features).clamp(min=1).double().log()
+            last.bias.copy_(share - share.mean())
+        else:
+            last.bias += float(np.mean(y)) - float(predict(net, ids[:1024], batcher, budget).mean())
 
 
 def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):

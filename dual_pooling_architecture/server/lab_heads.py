@@ -425,7 +425,7 @@ HEADS = {
 
 def build_head(name, H, C, pair, cfg):
     """"<head>@<m>" is the same head with m times the learning rate for the head's parameters, "<head>+b" the same head with its last bias set to fit the
-    mean target (lab.set_intercept; regression only)."""
+    mean target (lab.set_intercept; regression, or any head that starts at zero)."""
     key, _, mult = name.replace("+b", "").partition("@")
     cls, kw = HEADS[key]
     head = cls(H, C, pair, cfg, **kw)
