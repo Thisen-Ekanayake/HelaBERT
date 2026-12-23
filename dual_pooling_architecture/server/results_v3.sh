@@ -36,6 +36,7 @@ for m in $HELA; do
 done
 run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl
 run paper_tables.log repo/dual_pooling_architecture/server/paper_tables.py --out $O/tex --reps "$R"        # the LaTeX tables of dual_pooling_v3.tex
+run stability.md repo/dual_pooling_architecture/server/stability.py $ALL --heads head_A head_P head_B head_F head_V3 --list        # sudden drops of the dev score
 run runs.md summarize.py $ALL --ref head_V3 --vs head_A head_P        # restarts, best dev score, minutes per run of every head
 wait
 ls -l $O
