@@ -27,7 +27,7 @@ for e in 0 1; do                                                                
     run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A &
 done
 run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl &             # every head at its own best learning rate (8.13)
-run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl &       # STS trained for longer (8.15)
+run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex &       # STS trained for longer (8.15)
 for m in $HELA; do
     run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex &       # score after every epoch
 done
