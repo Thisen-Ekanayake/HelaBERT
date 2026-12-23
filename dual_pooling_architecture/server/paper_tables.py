@@ -29,8 +29,8 @@ LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another r
                                                         # (8.26, third view: where the views differ, the least favourable one for our head)
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
-SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Dual pooling, published"), ("head_V3clsz", "Standard, best constant"),
-         ("head_F+z", "Dual pooling, trained, best constant"), ("head_V3zerob", "Ours, best constant, trained")]
+SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Published dual"), ("head_V3clsz", "Standard, best const."),
+         ("head_F+z", "Earlier dual, best const."), ("head_V3zerob", "Ours, best const.")]
 STARTS = [("random start", "head_A", "head_V3cold"), ("best constant", "head_V3clsz", "head_V3zerob"), ("solved", "head_V3cls", "head_V3")]
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
          ("head_V3norel", "no token relations (pairs)"),
