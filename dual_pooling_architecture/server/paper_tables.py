@@ -29,6 +29,7 @@ LAB = ["outputs/S"]                                                             
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
 SEEDS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_P", "Default"), ("head_V1", "Dual pooling, published"), ("head_V3zerob", "Ours, zero start, trained")]
+STARTS = [("random, trained", "head_A", "head_V3cold"), ("best constant, trained", "head_V3clsz", "head_V3zerob"), ("solved, fixed", "head_V3cls", "head_V3")]
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
          ("head_V3norel", "no token relations (pairs)"),
          ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
@@ -139,6 +140,29 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
               + " & ".join(["", *[*TASKS.values(), "mean"] * len(models)]), body)
 
 
+def start_table(a):
+    """How the head starts (rows) times what it reads: the same start for the [CLS] state alone and for all views of our head, and the difference. Small from the harness, base
+    from the lab, the first five runs."""
+    body = []
+    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", LAB)):
+        if not os.path.isdir(folders[0]):
+            continue
+        res, block = bootstrap.read(folders, 5), []
+        for start, one, all_views in STARTS:
+            if not all(h in res.get((m, t), {}) and len(res[m, t][h][0]["runs"]) >= 5 for t in TASKS for h in (one, all_views)):
+                continue
+            by = {r["task"]: r for r in compare(folders, all_views, [one], a.reps, 5) if r["model"] == m}
+            for h, label in (one, r"\texttt{[CLS]}"), (all_views, "all views"):
+                v = [float(np.mean(list(runs_by_index(res[m, t][h][0]).values()))) for t in TASKS]
+                block.append(rows_of([start if h == one else "", label, *(f"{x:.2f}" for x in [*v, float(np.mean(v))])]))
+            block.append(rows_of(["", "difference", *(signed(by[t]["mean"], sure(by[t])) for t in TASKS), signed(*pool(list(by.values())))]))
+        if block:
+            heading(body, MODELS[m], 7)
+            body += block
+    if body:
+        table(os.path.join(a.out, "start.tex"), "@{}llrrrrr@{}", "Start of the head & Reads & " + " & ".join(TASKS.values()) + " & mean", body)
+
+
 def paper_table(a):
     from paper_report import collapsed, corrected_t, holm
     R = defaultdict(dict)                                                       # (protocol, model, task) -> (head, run) -> record
@@ -216,6 +240,7 @@ def main():
     difference_table(a, "heads.tex", HEADS, 5, 1)
     difference_table(a, "parts.tex", PARTS, 5, -1)
     difference_table(a, "seeds.tex", SEEDS, 0, 1, lab_only=True)
+    start_table(a)
     paper_table(a)
     few_table(a)
 
