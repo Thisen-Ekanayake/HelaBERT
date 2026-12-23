@@ -38,7 +38,7 @@ def cells(a):
 
 
 GROUPS = [("STS", ("sts",), "*, mark size=1.8pt"), ("SA, NHP, OLD", ("sa", "nhp", "old"), "square*, mark size=1.6pt"),
-          ("our four single-text tasks", ("category", "source", "sentiment", "style"), "triangle*, mark size=2.3pt")]
+          ("news, sentiment, style", ("category", "source", "sentiment", "style"), "triangle*, mark size=2.3pt")]
 LABEL = {"sts": "STS", "category": "category", "sentiment": "sentiment", "style": "style", "source": "source", "sa": "SA", "nhp": "NHP", "old": "OLD"}
 
 
