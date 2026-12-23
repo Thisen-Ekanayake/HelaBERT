@@ -22,10 +22,6 @@ run zero_arch.md final_tables.py $ALL --models $HELA --first 5 --ref head_V3zero
 run zero_std.md final_tables.py $ALL --models $HELA --first 5 --ref head_V3clsz --base head_A --show head_A head_P head_A0 --reps "$R"
 run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head_A head_F --reps "$R" --tex $O/encoders.tex
 run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R"
-for n in 250 1000; do
-    run lc_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_A_n$n --show head_A_n$n head_P_n$n head_P_hlr1e-3_n$n --reps "$R" --tex $O/lc_$n.tex
-    run lc_zero_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_V3zerob_n$n --show head_V3zerob_n$n head_V3clsz_n$n head_A_n$n head_P_n$n --reps "$R"        # 8.19, 8.23
-done
 export PYTHONPATH=.
 run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex
 run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs 1 --full A \
@@ -44,11 +40,16 @@ if [ -s v3/glue_b.jsonl ]; then
     run published_base.md repo/dual_pooling_architecture/server/lr_report.py v3/glue_b.jsonl --vs V1 A
     run published_std_base.md repo/dual_pooling_architecture/server/lr_report.py v3/glue_b.jsonl --ref V1 --vs A
 fi
-if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in every run (8.22): lab runs in the folder format of the harness
+if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in every run (8.22, 8.24): lab runs in the folder format of the harness
     nice python repo/dual_pooling_architecture/server/lab_outputs.py v3/seeds_*.jsonl --out outputs/S > $O/seeds_runs.log
-    run seeds.md final_tables.py outputs/S --models $HELA --show head_A head_P head_V1 head_V3zerob --reps "$R" --tex $O/seeds.tex
+    run seeds.md final_tables.py outputs/S --models $HELA --show head_A head_P head_V1 head_V3clsz head_V3zerob --reps "$R" --tex $O/seeds.tex
     run seeds_claims.md claims.py outputs/S --reps "$R"
-    run seeds_zero.md final_tables.py outputs/S --models $HELA --ref head_V3zerob --show head_A head_P head_V1 --reps "$R"
+    run seeds_zero.md final_tables.py outputs/S --models $HELA --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_A head_P head_V1 --reps "$R"
+    run seeds_encoders.md final_tables.py outputs/S --models sinbert_small xlm_roberta_base --show head_A head_P head_V3zerob --reps "$R" --tex $O/seeds_encoders.tex
+    for n in 250 1000; do        # few rows (8.10)
+        run lc_$n.md final_tables.py outputs/S --models $HELA --ref head_V3_n$n --base head_A_n$n --show head_A_n$n head_P_n$n head_P_hlr1e-3_n$n head_V3clsz_n$n head_V3zerob_n$n --reps "$R" --tex $O/lc_$n.tex
+        run lc_zero_$n.md final_tables.py outputs/S --models $HELA --ref head_V3zerob_n$n --base head_V3clsz_n$n --show head_V3clsz_n$n head_A_n$n head_P_n$n --reps "$R"
+    done
 fi
 run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex        # STS trained for longer (8.15)
 for m in $HELA; do

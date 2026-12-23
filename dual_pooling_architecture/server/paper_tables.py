@@ -25,8 +25,10 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
+LAB = ["outputs/S"]                                                             # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24)
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
+SEEDS = [("head_A", "Standard"), ("head_V3clsz", "Standard, zero start"), ("head_P", "Default"), ("head_V1", "Dual pooling, published"), ("head_V3zerob", "Ours, zero start, trained")]
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
          ("head_V3norel", "no token relations (pairs)"),
          ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
@@ -93,9 +95,29 @@ def main_table(a):
     table(os.path.join(a.out, "main.tex"), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
 
 
-def difference_table(a, name, variants, first, sign):
+def merged(others, reps, first):
+    """Comparisons with our head from both trainers. An encoder and a head come from the harness if it has at least as many tasks for them as the lab; a difference never
+    mixes the two. Holm's correction is done again over all rows of a comparison."""
+    parts = [compare(f, "head_V3", others, reps, first) for f in (FOLDERS, LAB) if os.path.isdir(f[0])]
+    count = lambda rows, r: sum((x["model"], x["other"]) == (r["model"], r["other"]) for x in rows)           # noqa: E731
+    if len(parts) == 2:
+        parts = [r for r in parts[0] if count(parts[0], r) >= count(parts[1], r)] + [r for r in parts[1] if count(parts[1], r) > count(parts[0], r)]
+    else:
+        parts = parts[0]
+    for h in others:
+        some = [r for r in parts if r["other"] == h]
+        for key in ("p_t", "p_b"):
+            for r, p in zip(some, bootstrap.holm([r[key] for r in some])):
+                r[key + "_holm"] = p
+    return parts
+
+
+def difference_table(a, name, variants, first, sign, lab_only=False):
     """One line per variant: for each encoder the difference on every task and its mean (with the number of tasks if not all are there). For a table over two columns."""
-    rows, body = compare(FOLDERS, "head_V3", [h for h, _ in variants], a.reps, first), []
+    others, body = [h for h, _ in variants], []
+    if lab_only and not os.path.isdir(LAB[0]):
+        return
+    rows = compare(LAB, "head_V3", others, a.reps, first) if lab_only else merged(others, a.reps, first)
     models = [m for m in MODELS if any(r["model"] == m for r in rows)]
     for h, label in variants:
         line = [label]
@@ -160,8 +182,8 @@ def few_table(a):
     body = []
     for n in (250, 1000):
         ref, others = f"head_V3_n{n}", [f"head_A_n{n}", f"head_P_n{n}", f"head_P_hlr1e-3_n{n}"]
-        rows = compare(["outputs/LC"], ref, others, a.reps)
-        res = bootstrap.read(["outputs/LC"], 0)
+        rows = compare(LAB, ref, others, a.reps)
+        res = bootstrap.read(LAB, 0)
         for m in MODELS:
             have = [t for t in TASKS if all(any(r["model"] == m and r["task"] == t and r["other"] == h for r in rows) for h in others)]
             if len(have) < len(TASKS):
@@ -193,6 +215,7 @@ def main():
     main_table(a)
     difference_table(a, "heads.tex", HEADS, 5, 1)
     difference_table(a, "parts.tex", PARTS, 5, -1)
+    difference_table(a, "seeds.tex", SEEDS, 0, 1, lab_only=True)
     paper_table(a)
     few_table(a)
 

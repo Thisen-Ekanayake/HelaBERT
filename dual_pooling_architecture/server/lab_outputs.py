@@ -3,12 +3,14 @@
 
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S        ->  outputs/S/head_<head>/<model>/<task>/results.json and run<i>/test_predictions.json
 
-Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. The outputs in the records have five decimals, so a test
+Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. Names as in the harness: a head X@50 becomes X_hlr1e-3, runs on N training
+rows with a fixed number of steps (task sts:250s500) get the ending _n250. The outputs in the records have five decimals, so a test
 Spearman is computed again from them; it has to agree with the recorded one to 1e-4. Written again from scratch each time. The lab has no restart rule:
 the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted."""
 import argparse
 import json
 import os
+import re
 import sys
 import warnings
 from collections import defaultdict
@@ -38,10 +40,12 @@ def main():
     a = ap.parse_args()
     cells, gold, bars = defaultdict(dict), {}, {}
     for r in (json.loads(x) for f in a.files for x in open(f)):
-        if r["task"] in LOADERS and "test_out" in r:
-            old = cells[r["model"], r["task"], r["head"]].setdefault(r["run"], r)
+        few = re.fullmatch(r"(\w+)(?::(\d+)s\d+)?", r["task"])
+        if few and few[1] in LOADERS and "test_out" in r:
+            head = r["head"].replace("@50", "_hlr1e-3") + (f"_n{few[2]}" if few[2] else "")
+            old = cells[r["model"], few[1], head].setdefault(r["run"], r)
             if old["test_out"] != r["test_out"]:
-                raise SystemExit(f"two different records of {r['model']} {r['task']} {r['head']} run {r['run']}")
+                raise SystemExit(f"two different records of {r['model']} {r['task']} {head} run {r['run']}")
     for (model, task, head), runs in sorted(cells.items()):
         kind, labels, classes, _, metric = G.TASK_CFG[task]
         labels = labels or list(range(classes))                                   # NHP: the labels are the class numbers

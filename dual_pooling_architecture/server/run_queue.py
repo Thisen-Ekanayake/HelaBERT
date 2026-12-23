@@ -202,8 +202,10 @@ def need_mib(model, head, task):
 def lab_need(words):
     """The same for a job of lab.py, from its arguments (it solves large heads on the CPU)."""
     value = lambda option: words[words.index(option) + 1]                                                    # noqa: E731
-    small = os.path.basename(value("--model").rstrip("/")) == "helabert_small_new"
-    return 5000 if not small else 2300 if "V3" in value("--heads") else 1600
+    model = os.path.basename(value("--model").rstrip("/"))
+    if model != "helabert_small_new":
+        return 8500 if model == "xlm_roberta_base" else 5000                    # XLM-R: 250,000 word pieces, with their gradients and Adam's averages
+    return 2300 if "V3" in value("--heads") else 1600
 
 
 def runners(pattern=RUNNER):
