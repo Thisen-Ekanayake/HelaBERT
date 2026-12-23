@@ -67,7 +67,7 @@ def main():
                 break
             name, args = line.split(None, 1)
             words = args.split()
-            need = run_queue.need_mib(os.path.basename(words[words.index("--model") + 1].rstrip("/")), args, lab=True)
+            need = run_queue.LAB_MIB.get(os.path.basename(words[words.index("--model") + 1].rstrip("/")), 5000)
             gate = open(run_queue.GATE, "w")
             fcntl.flock(gate, fcntl.LOCK_EX)                                            # closed again when the job has started
             if run_queue.free_gpu_mib() - run_queue.promised_mib() < need:

@@ -60,8 +60,9 @@ GATE = "/dev/shm/helabert_dp_start.lock"                                    # he
 RUNNER = r"^[^ ]*python[^ ]* eval/run_sinhala_glue\.py"
 LAB = r"^[^ ]*python[^ ]* [^ ]*/lab\.py "                                   # jobs of labq.py, which uses the same gate
 MAX_TRIES = 3
-NEED_MIB = {"helabert_small_new": (2300, 4500), "sinbert_small": (5000, 5000)}  # GPU memory of a job (heads that are solved: V3*); others: 8000
-LAB_MIB = {"helabert_small_new": (1600, 1600)}                              # the same for a job of lab.py; every other model: 5000
+# GPU memory of a job: ordinary head; V3* (solved, so more for a moment at the start of a run); V3* on SA and NHP (long pairs). Others: 8000
+NEED_MIB = {"helabert_small_new": (2300, 2700, 4500), "sinbert_small": (5000, 5000, 5000)}
+LAB_MIB = {"helabert_small_new": 1600}                                      # a job of lab.py; every other model: 5000
 child = None
 
 
@@ -111,7 +112,7 @@ def read_jobs(paths):
                 args += ["--max-train", max_train]
             if restart != "-":
                 args += ["--restart-below", restart]
-            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": need_mib(model, head), "runs": int(runs),
+            jobs.append({"id": f"{tier}/{model}/{task}/{head_dir}", "args": args, "need": need_mib(model, head, task), "runs": int(runs),
                          "restart_below": None if restart == "-" else restart,  # a number, or const+M
                          "results": os.path.join(out, model, task, "results.json"),
                          "log": os.path.join(DP, "logs", tier, f"{model}_{task}_{head_dir}.log")})
@@ -195,9 +196,8 @@ def free_gpu_mib():
         return 0
 
 
-def need_mib(model, head, lab=False):
-    other = 5000 if lab else 8000
-    return (LAB_MIB if lab else NEED_MIB).get(model, (other, other))["V3" in head]
+def need_mib(model, head, task):
+    return NEED_MIB.get(model, (8000,) * 3)[0 if "V3" not in head else 2 if task in ("sa", "nhp") else 1]
 
 
 def runners(pattern=RUNNER):
@@ -210,15 +210,17 @@ def promised_mib():
                          capture_output=True, text=True, timeout=60).stdout
     held = {p.strip(): int(m) for p, m in (row.split(",") for row in out.strip().splitlines())}
     total = 0
-    for pattern, option in ((RUNNER, "--head"), (LAB, "--heads")):
+    for pattern in (RUNNER, LAB):
         for pid in runners(pattern):
             try:
                 with open(f"/proc/{pid}/cmdline") as f:
                     cmd = f.read().split("\0")
-                model, head = os.path.basename(cmd[cmd.index("--model") + 1].rstrip("/")), cmd[cmd.index(option) + 1]
+                value = lambda option: cmd[cmd.index(option) + 1]                                            # noqa: E731, B023
+                model = os.path.basename(value("--model").rstrip("/"))
+                need = LAB_MIB.get(model, 5000) if pattern == LAB else need_mib(model, value("--head"), value("--task"))
             except (OSError, ValueError, IndexError):                       # it has just ended
                 continue
-            total += max(0, need_mib(model, head, pattern == LAB) - held.get(pid, 0))
+            total += max(0, need - held.get(pid, 0))
     return total
 
 
