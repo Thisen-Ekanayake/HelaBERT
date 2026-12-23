@@ -14,7 +14,7 @@ each epoch end, score = the best dev value of the task metric. What differs, non
 batches of 16, weight decay 0.01 (not on biases and norms), 6% warmup, and five seeds, each with its own stratified 80/20
 train/test split of all rows. The model after the last epoch is scored; nothing is selected. The test score after every epoch is
 recorded too, because the paper reports the best epoch and the best of its seeds by test score. --paper dry does the same inside
-the training file only, to try things out without touching a test row.
+the training file only, to try things out without touching a test row. --epochs N trains N epochs instead of those of Table 4.
 
 Usage: python lab.py --model eval/models/helabert_small_new --tasks sa,old --heads A,P --runs 0-4 --out v3/lab.jsonl
 Runs already in --out (same model, task, head, run, seed) are skipped, so a killed job can simply be started again.
@@ -340,9 +340,14 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     return rec
 
 
+def paper_name(task, a):
+    return f"{task}:paper" + (f"-e{a.epochs}" if a.epochs else "") + ("-dry" if a.paper == "dry" else "")
+
+
 def paper_run(encoder0, H, tok, task, head_name, run, a):
     """One run of --paper (see the module docstring)."""
     t0, seed, (lr, epochs), batch = time.time(), PAPER_SEEDS[run], PAPER_HP[a.model_name][task.name], 16
+    epochs = a.epochs or epochs
     ids, y = task.ids, task.y
     if a.paper != "dry":
         ids, y = ids + task.test_ids, np.concatenate([y, task.test_y])
@@ -381,7 +386,7 @@ def paper_run(encoder0, H, tok, task, head_name, run, a):
             step += 1
         out = predict(net, te_ids, batcher, a.budget * 4)
         curve.append((step, round(task.score(y[te], out), 5)))
-    rec = {"model": a.model_name, "task": f"{task.name}:paper" + ("-dry" if a.paper == "dry" else ""), "head": head_name, "run": run,
+    rec = {"model": a.model_name, "task": paper_name(task.name, a), "head": head_name, "run": run,
            "seed": seed, "last": curve[-1][1], "curve": curve, "steps": total, "lr": lr, "epochs": epochs, "n_train": len(tr),
            "n_test": len(te), "head_params": sum(p.numel() for p in net.head.parameters()), "min": round((time.time() - t0) / 60, 2),
            "head_info": net.head.report() if hasattr(net.head, "report") else {}, "pred": out.argmax(1).tolist(), "gold": y[te].tolist()}
@@ -408,6 +413,7 @@ def main():
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
     ap.add_argument("--refit", default="", help="solve heads with a closed-form start again after these epochs, e.g. 1 or 1,2")
     ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
+    ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
@@ -423,7 +429,7 @@ def main():
             done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")) for r in map(json.loads, f)}
     if a.paper:
         for t in a.tasks.split(","):
-            task, name = Task(t, tok, a.paper == "test"), f"{t}:paper" + ("-dry" if a.paper == "dry" else "")
+            task, name = Task(t, tok, a.paper == "test"), paper_name(t, a)
             for run in runs:
                 for h in a.heads.split(","):
                     if (a.model_name, name, h, run, PAPER_SEEDS[run]) in done:

@@ -20,6 +20,8 @@ for n in 250 1000; do
 done
 export PYTHONPATH=.
 run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex &
+run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs 1 --full A \
+    --vs A A@50 P P@50 V1 --show A P V1 A@50 P@50 --tex $O/paper_tasks_1epoch.tex &
 run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl &
 wait
 ls -l $O

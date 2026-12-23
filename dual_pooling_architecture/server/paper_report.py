@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Tables for the runs of lab.py --paper (ablation_plan.md 8.6): the paper's four tasks under the paper's own protocol.
 
-    python paper_report.py v3/paper*.jsonl [--ref V3] [--vs A V1] [--show A P V1 F] [--tex FILE]
+    python paper_report.py v3/paper*.jsonl [--ref V3] [--vs A V1] [--show A P V1 F] [--epochs 1 --full A] [--tex FILE]
 
 Primary: macro F1 (x100) of the model after the last epoch, mean +/- std over the splits, and paired differences ref - other with a
 t-interval corrected for overlapping training sets (Nadeau and Bengio 2003: variance s^2 (1/k + n_test / n_train)), Holm over all
-rows of a comparison. `start` is the closed-form start before any training. Secondary: the same runs under the paper's reporting
-rule, the best epoch of the best seed by test macro F1."""
+rows of a comparison; then the mean over the tasks of an encoder, taken per seed and tested in the same way. `start` is the closed-form
+start before any training. Secondary: the same runs under the paper's reporting rule, the best epoch of the best seed by test macro F1.
+--epochs N: the runs of lab.py --paper --epochs N instead (ablation_plan.md 8.12); --full A: also --ref after N epochs minus A after all."""
 import argparse
 import json
 import math
@@ -20,7 +21,8 @@ from bootstrap import fmt_p, holm
 
 TASKS = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
-NAMES = {"A": "standard", "P": "HF default", "V1": "dual, published", "F": "dual v2.1", "A_warm": "standard + start"}
+NAMES = {"A": "standard", "P": "HF default", "V1": "dual, published", "F": "dual v2.1", "A_warm": "standard + start",
+         "A@50": "standard, 50x head rate", "P@50": "HF default, 50x head rate"}
 
 
 def corrected_t(d, ratio):
@@ -39,15 +41,18 @@ def main():
     ap.add_argument("--vs", nargs="*", default=["A", "V1"])
     ap.add_argument("--show", nargs="*", default=["A", "P", "V1", "F"])
     ap.add_argument("--dry", action="store_true", help="the runs of --paper dry (training rows only)")
+    ap.add_argument("--epochs", type=int, default=0, help="the runs with this many epochs instead of those of Table 4")
+    ap.add_argument("--full", nargs="*", default=[], help="with --epochs: heads trained for all epochs, to compare --ref with")
     ap.add_argument("--tex")
     a = ap.parse_args()
-    R = defaultdict(dict)                                                   # (model, task) -> (head, run) -> record
+    every = defaultdict(lambda: defaultdict(dict))                          # protocol -> (model, task) -> (head, run) -> record
     for fn in a.files:
         for r in map(json.loads, open(fn)):
             name, _, mode = r["task"].partition(":")
-            if mode == ("paper-dry" if a.dry else "paper"):
+            if mode.startswith("paper"):
                 assert abs(f1_score(r["gold"], r["pred"], average="macro") - r["last"]) < 1e-4, (fn, r["task"], r["head"], r["run"])
-                R[r["model"], name][r["head"], r["run"]] = r
+                every[mode][r["model"], name][r["head"], r["run"]] = r
+    R, full = every["paper" + (f"-e{a.epochs}" if a.epochs else "") + ("-dry" if a.dry else "")], every["paper"]
     cells = [(m, t) for m in MODELS for t in TASKS if (m, t) in R]
     heads = [h for h in dict.fromkeys([*a.show, *a.vs]) if any((h, i) in R[c] for c in cells for i in range(5))] + [a.ref]
     name = lambda h: "v3" if h == a.ref else NAMES.get(h, h)                                                 # noqa: E731
@@ -64,21 +69,32 @@ def main():
         print(f"| {MODELS[c[0]]} | {TASKS[c[1]]} | " + " | ".join(show) + f" | {np.mean(st):.2f} |" if st else " | - |")
         tex.append((c, v, top))
     diff = {}
-    for h in a.vs:
+
+    def compare(h, other, title):
         rows = []
         for c in cells:
-            both = [i for i in runs(c, a.ref) if (h, i) in R[c]]
-            if both:
-                d = [100 * (R[c][a.ref, i]["last"] - R[c][h, i]["last"]) for i in both]
-                r = R[c][a.ref, both[0]]
-                rows.append((c, d, corrected_t(d, r["n_test"] / r["n_train"])))
+            d = {i: 100 * (R[c][a.ref, i]["last"] - other[c][h, i]["last"]) for i in runs(c, a.ref) if (h, i) in other.get(c, {})}
+            if d:
+                r = R[c][a.ref, min(d)]
+                rows.append((c, d, corrected_t(list(d.values()), r["n_test"] / r["n_train"]), r["n_test"] / r["n_train"]))
         if not rows:
-            continue
-        print(f"\n| v3 − {name(h)} | mean | 95% interval (corrected) | wins | p | Holm p |\n|---|---|---|---|---|---|")
-        for (c, d, (m, lo, hi, p)), q in zip(rows, holm([x[2][3] for x in rows])):
-            diff[c, h] = (m, q)
-            print(f"| {MODELS[c[0]]}, {TASKS[c[1]]} | {m:+.2f} | [{lo:+.2f}, {hi:+.2f}] | {sum(x > 0 for x in d)}/{len(d)} | {fmt_p(p)} | {fmt_p(q)} |")
-        print(f"mean over the {len(rows)} rows: {np.mean([x[2][0] for x in rows]):+.2f}")
+            return
+        print(f"\n| {title} | mean | 95% interval (corrected) | wins | p | Holm p |\n|---|---|---|---|---|---|")
+        for (c, d, (m, lo, hi, p), _), q in zip(rows, holm([x[2][3] for x in rows])):
+            if other is R:
+                diff[c, h] = (m, q)
+            print(f"| {MODELS[c[0]]}, {TASKS[c[1]]} | {m:+.2f} | [{lo:+.2f}, {hi:+.2f}] | {sum(x > 0 for x in d.values())}/{len(d)} | {fmt_p(p)} | {fmt_p(q)} |")
+        for some in ([[x for x in rows if x[0][0] == m] for m in MODELS] + ([rows] if len({x[0][0] for x in rows}) > 1 else [])):
+            seeds = sorted(set.intersection(*(set(x[1]) for x in some))) if some else []
+            if len(some) > 1 and len(seeds) > 1:                            # one value per seed: its mean over the tasks
+                v = [float(np.mean([x[1][i] for x in some])) for i in seeds]
+                m, lo, hi, p = corrected_t(v, float(np.mean([x[3] for x in some])))
+                who = MODELS[some[0][0][0]] if len({x[0][0] for x in some}) == 1 else "both encoders"
+                print(f"| **{who}, mean of {len(some)}** | {m:+.2f} | [{lo:+.2f}, {hi:+.2f}] | {sum(x > 0 for x in v)}/{len(v)} | {fmt_p(p)} | - |")
+    for h in a.vs:
+        compare(h, R, f"v3 − {name(h)}")
+    for h in a.full:
+        compare(h, full, f"v3 after {a.epochs} epoch{'s' * (a.epochs > 1)} − {name(h)} after all")
     print("\nUnder the paper's rule (best epoch of the best seed, chosen by test score; not evidence):\n")
     print("| encoder | task | " + " | ".join(map(name, heads)) + " |\n|---|---|" + "---|" * len(heads))
     for c in cells:
