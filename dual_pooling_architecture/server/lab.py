@@ -202,6 +202,25 @@ class Averages:
                 for k, c in self.curves.items()}
 
 
+def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
+    """The network before training: a copy of the encoder and a new head from this seed; a head with a closed-form start is solved
+    on these rows. Solving needs up to 4 GB for a moment and the GPU is shared: without memory, wait and do all of it again."""
+    for left in range(R.SOLVE_TRIES - 1, -1, -1):
+        seed_all(seed)
+        try:
+            net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
+            if getattr(net.head, "warm", False):
+                net.head.warm_start(net, ids, y, batcher, task, a.budget * 2)
+            return net
+        except RuntimeError as e:
+            if not left or not (isinstance(e, torch.cuda.OutOfMemoryError) or "cusolver" in str(e)):
+                raise
+        net = None
+        R.free_gpu()
+        print(f"no GPU memory to solve the head, waiting {R.SOLVE_WAIT} s", flush=True)
+        time.sleep(R.SOLVE_WAIT)
+
+
 def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     t0 = time.time()
     tr, dv = task.split(run)
@@ -209,12 +228,9 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     if n_train:                                                             # nested subsets, the same for every head
         tr = np.random.RandomState(777 * run + 1).permutation(tr)[:n_train]
         name += f":{n_train}"
-    seed_all(seed)
-    net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
     batcher = Batcher(tok)
     torch.cuda.reset_peak_memory_stats()
-    if getattr(net.head, "warm", False):                                    # closed-form start: train part only
-        net.head.warm_start(net, [task.ids[i] for i in tr], task.y[tr], batcher, task, a.budget * 2)
+    net = new_net(encoder0, H, task, head_name, seed, [task.ids[i] for i in tr], task.y[tr], batcher, a)                  # train part only
     start_gb = round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)
     start = {k: p.detach().clone() for k, p in net.head.named_parameters() if p.dim() == 2}
     seed_all(seed)
@@ -352,11 +368,9 @@ def paper_run(encoder0, H, tok, task, head_name, run, a):
     if a.paper != "dry":
         ids, y = ids + task.test_ids, np.concatenate([y, task.test_y])
     tr, te = train_test_split(np.arange(len(y)), test_size=0.2, random_state=seed, stratify=y)
-    seed_all(seed)
-    net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
     batcher, te_ids, curve = Batcher(tok), [ids[i] for i in te], []
-    if getattr(net.head, "warm", False):                                    # closed-form start: train part only
-        net.head.warm_start(net, [ids[i] for i in tr], y[tr], batcher, task, a.budget * 2)
+    net = new_net(encoder0, H, task, head_name, seed, [ids[i] for i in tr], y[tr], batcher, a)                            # train part only
+    if getattr(net.head, "warm", False):
         curve.append((0, round(task.score(y[te], predict(net, te_ids, batcher, a.budget * 4)), 5)))
     seed_all(seed)
     order, steps_epoch = torch.Generator().manual_seed(seed), math.ceil(len(tr) / batch)
