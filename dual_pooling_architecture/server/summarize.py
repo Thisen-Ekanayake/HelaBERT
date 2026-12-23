@@ -7,7 +7,7 @@ Reads every <tier>/<head dir>/<model>/<task>/results.json under the given folder
 be the other with runs added (the runs they share must have the same test scores), and the longer one counts. For each model and task it prints:
   - each head: test metric mean +/- std (ddof = 0, as the harness reports) over its runs, the number of runs, the
     restarts (restart rule: failed attempts that were redone, runs still failed, unused attempts), best dev,
-    minutes per run, and diagnostics means (alpha entropy, |W_q c| / |w|, prediction agreement);
+    minutes per run (and the seconds of them that solving the head took), and diagnostics means (alpha entropy, |W_q c| / |w|, prediction agreement);
   - paired differences ref - other over the split runs both heads have (matched by run index, i.e. dev split):
     mean, 95% t-interval, and how many runs ref wins.
 Scores are in percent (x 100).
@@ -72,8 +72,8 @@ def main():
         heads = res[(model, task)]
         metric = next(iter(heads.values()))["metric"]
         print(f"\n### {model} / {task} ({metric}, x100)\n")
-        print("| head | test mean ± std | runs | restarts | best dev | min/run | α entropy | |W_q c|/|w| | agree |")
-        print("|---|---|---|---|---|---|---|---|---|")
+        print("| head | test mean ± std | runs | restarts | best dev | min/run | solve s | α entropy | |W_q c|/|w| | agree |")
+        print("|---|---|---|---|---|---|---|---|---|---|")
         for h in sorted(heads):
             r = heads[h]
             v = list(runs_by_index(r).values())
@@ -81,6 +81,7 @@ def main():
             std = math.sqrt(sum((x - mean) ** 2 for x in v) / len(v))
             dev = sum(100 * x["best_dev"][metric] for x in r["runs"]) / len(r["runs"])
             mins = sum(x["minutes"] for x in r["runs"]) / len(r["runs"])
+            solve = [x["start"]["seconds"] for x in r["runs"] if "seconds" in x.get("start", {})]
             agree = diag_mean(r, "pred_agree")
             if agree is None and diag_mean(r, "pred_max_abs_diff") is not None:
                 agree = 1.0 - min(1.0, diag_mean(r, "pred_max_abs_diff"))
@@ -93,7 +94,7 @@ def main():
                 still = sum(bool(x.get("failed")) for x in r["runs"])
                 unused = sum(len(x.get("unused_attempts", [])) for x in r["runs"])
                 restarts += (f" ({still} failed)" if still else "") + (f" ({unused} unused)" if unused else "")
-            print(f"| {h}{flag} | {mean:.2f} ± {std:.2f} | {len(v)} | {restarts} | {dev:.2f} | {mins:.1f} | "
+            print(f"| {h}{flag} | {mean:.2f} ± {std:.2f} | {len(v)} | {restarts} | {dev:.2f} | {mins:.1f} | {f'{sum(solve) / len(solve):.0f}' if solve else '-'} | "
                   f"{fmt(diag_mean(r, 'alpha_entropy_mean'), 3)} | {fmt(diag_mean(r, 'query_ratio_mean'), 3)} | "
                   f"{fmt(agree, 3)} |")
         if a.ref not in heads:

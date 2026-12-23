@@ -22,6 +22,10 @@ export PYTHONPATH=.
 run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex &
 run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs 1 --full A \
     --vs A A@50 P P@50 V1 --show A P V1 A@50 P@50 --tex $O/paper_tasks_1epoch.tex &
+for m in $HELA; do
+    run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex &       # score after every epoch
+done
 run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl &
+run runs.md summarize.py $ALL --ref head_V3 --vs head_A head_P &                        # restarts, best dev score, minutes per run of every head
 wait
 ls -l $O
