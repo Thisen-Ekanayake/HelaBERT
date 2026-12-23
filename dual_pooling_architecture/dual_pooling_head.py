@@ -17,12 +17,12 @@ With W_q = 0, u = w is one context vector for every input, as in hierarchical at
 token of an input, so where tanh is near-linear it adds a constant to every s_i, which the softmax cancels. With
 the classifier columns of the pooled views at zero, the head is exactly the standard head y = Linear(Dropout(c)).
 
-Every ablation runs through the same code, and VARIANTS names them (A-J):
+Every ablation runs through the same code, and VARIANTS names them (A-J, A0):
     views       any non-empty subset of ("cls", "attn", "max", "mean"), concatenated in that order;
                 ("cls",) is the standard head, ("cls", "max", "mean") is ULMFiT's concat pooling
                 (Howard and Ruder, 2018) with max and mean taken over the content tokens
     query       "cls": u = w + W_q c; "none": W_q is dropped, so u = w for every input
-    classifier  "linear", or "mlp" (Linear -> GELU -> Dropout -> Linear) with mlp_hidden an int or
+    classifier  "linear", "zero" (linear, all weights start at zero), or "mlp" (Linear -> GELU -> Dropout -> Linear) with mlp_hidden an int or
                 "match": sized so the head has as many parameters as the full linear head (variant F)
 
 Usage with a Hugging Face encoder:
@@ -62,6 +62,7 @@ HEAD_WEIGHTS = "dual_pooling_head.safetensors"
 # The ablation variants (head parameters at C = 3 for H = 384 / 768 in dual_pooling_redesign.md).
 VARIANTS = {
     "A": dict(views=("cls",)),                       # standard head
+    "A0": dict(views=("cls",), classifier="zero"),   # the same with the classifier starting at zero
     "B": dict(views=("cls",), classifier="mlp"),     # [CLS]-MLP, parameter-matched to F
     "C": dict(views=("mean",)),                      # mean only
     "D": dict(views=("cls", "mean")),                # c + mean
@@ -113,8 +114,8 @@ class DualPoolingHead(nn.Module):
             raise ValueError(f"views must be a non-empty subset of {VIEWS}, got {sorted(views)}")
         if query not in ("cls", "none"):
             raise ValueError(f"query must be 'cls' or 'none', got {query!r}")
-        if classifier not in ("linear", "mlp"):
-            raise ValueError(f"classifier must be 'linear' or 'mlp', got {classifier!r}")
+        if classifier not in ("linear", "zero", "mlp"):
+            raise ValueError(f"classifier must be 'linear', 'zero' or 'mlp', got {classifier!r}")
         H = hidden_size
         d = score_dim or H // 4
         self.views = tuple(v for v in VIEWS if v in views)
@@ -135,8 +136,8 @@ class DualPoolingHead(nn.Module):
         in_dim = H * len(self.views)
         self.dropout = nn.Dropout(dropout)
         self.mlp_hidden = None
-        if classifier == "linear":
-            self.classifier = nn.Linear(in_dim, num_labels)
+        if classifier != "mlp":
+            self.classifier = (_ZeroLinear if classifier == "zero" else nn.Linear)(in_dim, num_labels)
         else:
             if mlp_hidden == "match":
                 target = _n_params(DualPoolingHead(H, num_labels, score_dim=d))

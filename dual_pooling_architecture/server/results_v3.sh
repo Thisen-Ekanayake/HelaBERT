@@ -15,7 +15,11 @@ run main.md final_tables.py $ALL --models $HELA --show head_A head_P --reps "$R"
 run heads.md final_tables.py $ALL --models $HELA --first 5 --show head_A head_P head_B head_F head_A_hlr1e-3 head_P_hlr1e-3 --reps "$R" --tex $O/heads.tex
 run claims.md claims.py $ALL --reps "$R"
 run ablations.md final_tables.py $ALL --models $HELA --first 5 --base head_V3cls --reps "$R" --tex $O/ablations.tex \
-    --show head_V3cls head_V3cold head_V3mean head_V3att head_V3rand head_V3norel head_V3deep head_V3seen head_V3train
+    --show head_V3cls head_V3cold head_V3zero head_V3mean head_V3att head_V3rand head_V3norel head_V3deep head_V3seen head_V3train
+# heads that start at zero (8.19): v3 against them, v3's architecture from zero against the others, the standard head from zero against the usual one
+run zero.md final_tables.py $ALL --models $HELA --first 5 --base head_V3zero --show head_V3zero head_A0 head_V3cold head_A --reps "$R"
+run zero_arch.md final_tables.py $ALL --models $HELA --first 5 --ref head_V3zero --base head_A --show head_A head_A0 head_V3cold --reps "$R"
+run zero_std.md final_tables.py $ALL --models $HELA --first 5 --ref head_A0 --base head_A --show head_A --reps "$R"
 run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head_A head_F --reps "$R" --tex $O/encoders.tex
 run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R"
 for n in 250 1000; do
@@ -28,6 +32,9 @@ run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py 
 for e in 0 1; do        # which part does it (8.14): all epochs, one epoch
     run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean V3att --show A V3cls V3mean V3att --tex $O/paper_parts_e$e.tex
     run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A
+    run paper_zero_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3zero A0 --show A A0 V3zero        # 8.19
+    run paper_zero_arch_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3zero --vs A A0 --show A A0
+    run paper_zero_std_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref A0 --vs A --show A
 done
 run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl --vs A P V1        # every head at its own best learning rate (8.13, 8.18)
 run published.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl --vs V1 A P --at 2e-5        # the published head on Sinhala-GLUE (8.18)

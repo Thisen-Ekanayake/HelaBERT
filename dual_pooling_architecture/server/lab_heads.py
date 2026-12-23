@@ -355,7 +355,7 @@ class EM(EMDualPoolingHead):
 
 ALL = ("a", "b", "diff", "prod")
 HEADS = {
-    "A": (Old, dict(key="A")), "B": (Old, dict(key="B")), "F": (Old, dict(key="F")), "D": (Old, dict(key="D")),
+    "A": (Old, dict(key="A")), "A0": (Old, dict(key="A0")), "B": (Old, dict(key="B")), "F": (Old, dict(key="F")), "D": (Old, dict(key="D")),
     "P": (Pooler, {}),
     "V1": (Published, {}),
     # segment-aware, linear classifier

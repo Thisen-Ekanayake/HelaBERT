@@ -38,7 +38,7 @@ there. Training needs a CUDA GPU; the CPU is allowed only for --max-train smoke 
 Classification heads (--head, sentence-level tasks SA/OLD/NHP/STS only). Without --head the run is exactly as
 before. With --head:
   - P keeps the harness's head (AutoModelForSequenceClassification: the BERT pooler, which these MLM checkpoints
-    do not have, so it starts random, then a linear layer). A-J replace it with the dual pooling module
+    do not have, so it starts random, then a linear layer). A-J (and A0) replace it with the dual pooling module
     (dual_pooling_architecture/dual_pooling_head.py, VARIANTS), whose head starts from manual_seed alone.
   - The RNG is re-seeded with manual_seed right before training, so every head sees the same data order.
   - --head-lr gives the head's parameters (for P: pooler and classifier) their own peak learning rate.
@@ -683,7 +683,7 @@ def main():
                                                           "lists as finished and go on from the next run; with a larger "
                                                           "--runs also adds runs to a finished folder")
     ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
-                                                  "+ linear), A-J = dual pooling variants (VARIANTS), V3... = dual "
+                                                  "+ linear), A-J, A0 = dual pooling variants (VARIANTS), V3... = dual "
                                                   "pooling with the closed-form start (EM_VARIANTS)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")

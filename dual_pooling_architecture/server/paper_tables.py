@@ -30,7 +30,7 @@ HEADS = [("head_A", "Standard"), ("head_A_hlr1e-3", "Standard, faster head"), ("
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
          ("head_V3norel", "no token relations (pairs)"),
          ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
-         ("head_V3cold", "random start, trained"), ("head_V3deep", "tokens of three depths")]
+         ("head_V3cold", "random start, trained"), ("head_V3zero", "zero start, trained"), ("head_V3deep", "tokens of three depths")]
 
 
 def signed(x, sure=False, bold=False):

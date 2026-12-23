@@ -61,6 +61,7 @@ EM_VARIANTS = {
     "V3seen": dict(V3, honest=False),                                       # queries that have seen the row's own label
     "V3train": dict(V3, freeze=False),                                      # the fitted head is trained like any other
     "V3cold": dict(V3, rand_q=True, cold=True, rounds=1, freeze=False),     # the architecture alone: random start, trained
+    "V3zero": dict(V3, rand_q=True, cold="zero", rounds=1, freeze=False),   # the same with the classifier starting at zero
 }
 
 
@@ -183,7 +184,7 @@ class EMDualPoolingHead(nn.Module):
 
     def __init__(self, hidden_size: int, num_labels: int, pair: bool, dropout: float = 0.1,
                  tok=True, rel: Sequence = ("emb", "last"), t: float = 0.05, sharp=1.0, rounds: int = 1,
-                 em_tok: bool = True, em_rel: bool = True, cls: bool = True, rand_q: bool = False, cold: bool = False,
+                 em_tok: bool = True, em_rel: bool = True, cls: bool = True, rand_q: bool = False, cold=False,
                  one_se: bool = False, honest: bool = False, freeze: bool = False, means: bool = True):
         super().__init__()
         H, C = hidden_size, num_labels
@@ -321,9 +322,12 @@ class EMDualPoolingHead(nn.Module):
         self.sd.copy_(sd)
         for j in self.query:
             self.query[j].copy_(k * unit[j])
-        if not self.cold:                                                   # cold (control): only the queries start fitted
-            self.out.weight.copy_(W)
+        if not self.cold:                                                   # cold (control): the classifier is not solved; it keeps its
+            self.out.weight.copy_(W)                                        # random start, or starts at zero (cold="zero")
             self.out.bias.copy_(b)
+        elif self.cold == "zero":
+            self.out.weight.zero_()
+            self.out.bias.zero_()
         for p in self.parameters():                                         # freeze: from here on only the encoder is trained
             p.requires_grad_(not self.freeze)
         self.info.update(info, sharp=k)
