@@ -5,7 +5,7 @@ that the training recipe implies (implied_penalty.py), and choosing by rho < 40 
     python which_start.py --glue outputs/S2 --paper v3/paper_*.jsonl [--harness outputs/M outputs/V3] [--tex FILE]
 
 One line per cell (task, encoder, recipe) with test scores of both heads: rho, the two means, the paired difference over the runs with its 95% t-interval and p. --harness adds the
-cells of small with the benchmark's fixed seed; they are listed but do not enter the correlation where the lab has the cell too."""
+cells of small with the benchmark's fixed seed; they are listed but do not enter the correlation where the lab has the cell too. --tex writes the cells as a figure (pgfplots)."""
 import argparse
 import json
 from collections import defaultdict
@@ -37,12 +37,41 @@ def cells(a):
     return out
 
 
+GROUPS = [("STS", ("sts",), "*, mark size=1.8pt"), ("SA, NHP, OLD", ("sa", "nhp", "old"), "square*, mark size=1.6pt"),
+          ("our four single-text tasks", ("category", "source", "sentiment", "style"), "triangle*, mark size=2.3pt")]
+LABEL = {"sts": "STS", "category": "category", "sentiment": "sentiment", "style": "style", "source": "source", "sa": "SA", "nhp": "NHP", "old": "OLD"}
+
+
+def figure(rows, limit, path):
+    """rho against the difference with its interval; the cells with a difference of 2 points or more, or with rho above 100, carry their name."""
+    lo, hi = min(r[9] for r in rows), max(r[10] for r in rows)
+    out = [r"\begin{tikzpicture}", r"\begin{axis}[scale only axis, width=6.3cm, height=4.4cm, xmode=log, xmin=0.1, xmax=5000, xtick={0.1,1,10,100,1000}, xticklabels={0.1,1,10,100,1000}, minor tick style={draw=none},",
+           rf"  ymin={np.floor(lo) - 0.5:g}, ymax={np.ceil(hi) + 0.5:g}, ytick distance=5, axis line style={{black!25}}, axis x line*=bottom, axis y line*=left, tick style={{black!25}},",
+           r"  ticklabel style={font=\scriptsize, black!65}, label style={font=\scriptsize, black!65}, xlabel={$\varrho$, implied penalty over mean eigenvalue}, ylabel={solved $-$ trained (points)}, ylabel style={yshift=-3pt},",
+           r"  ymajorgrids, grid style={black!9}, legend style={draw=none, fill=none, font=\scriptsize, at={(0.02,0.98)}, anchor=north west, row sep=-1pt}, legend cell align=left,",
+           r"  error bars/y dir=both, error bars/y explicit, error bars/error bar style={black!40, line width=0.5pt}, error bars/error mark=none]",
+           rf"\addplot[black!45, line width=0.6pt, forget plot, error bars/y dir=none] coordinates {{(0.1,0) (5000,0)}};",
+           rf"\addplot[black!55, densely dashed, line width=0.7pt, forget plot, error bars/y dir=none] coordinates {{({limit:g},{np.floor(lo) - 0.5:g}) ({limit:g},{np.ceil(hi) + 0.5:g})}};"]
+    for name, tasks, mark in GROUPS:
+        points = [r for r in rows if r[1] in tasks]
+        if points:
+            out.append(rf"\addplot[only marks, black!75, mark={mark}, mark options={{fill=black!75, draw=white, line width=0.3pt}}] coordinates {{"
+                       + " ".join(f"({r[0]:.3g},{r[8]:.2f}) +- (0,{r[10] - r[8]:.2f})" for r in points) + rf"}}; \addlegendentry{{{name}}}")
+    for r in rows:
+        if r[0] > 100 or abs(r[8]) >= 2:
+            out.append(rf"\node[font=\tiny, black!65, anchor=west, inner sep=3.5pt] at (axis cs:{r[0]:.3g},{r[8]:.2f}) {{{LABEL[r[1]]}{', base' if r[2] == 'base' else ''}}};")
+    out += [r"\end{axis}", r"\end{tikzpicture}"]
+    with open(path, "w") as f:
+        f.write("\n".join(out) + "\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--glue", nargs="*", default=[])
     ap.add_argument("--harness", nargs="*", default=[])
     ap.add_argument("--paper", nargs="*", default=[])
     ap.add_argument("--limit", type=float, default=40)
+    ap.add_argument("--tex")
     a = ap.parse_args()
     from implied_penalty import table
     rho = {(r["task"], r["encoder"], r["recipe"]): r["rho"] for r in table()}
@@ -58,6 +87,8 @@ def main():
         print(f"| {r[0]:.3g} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5]} | {r[6]:.2f} | {r[7]:.2f} | {r[8]:+.2f} | [{r[9]:+.2f}, {r[10]:+.2f}] | {r[11]:.4f} |")
     lab = {r[1:4] for r in rows if r[4] == "lab"}
     use = [r for r in rows if r[4] == "lab" or r[1:4] not in lab]
+    if a.tex and use:
+        figure(use, a.limit, a.tex)
     if len(use) < 3:
         return
     x, d, s, z = (np.array([r[i] for r in use]) for i in (0, 8, 6, 7))

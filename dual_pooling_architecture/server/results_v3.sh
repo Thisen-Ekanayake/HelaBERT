@@ -58,7 +58,7 @@ if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in e
         run lc_zero_$n.md final_tables.py outputs/S --models $HELA --ref head_V3zerob_n$n --base head_V3clsz_n$n --show head_V3clsz_n$n head_A_n$n head_P_n$n --reps "$R"
     done
 fi
-[ -d outputs/S2 ] && CUDA_VISIBLE_DEVICES="" run which_start.md repo/dual_pooling_architecture/server/which_start.py --glue outputs/S2 --harness outputs/M outputs/V3 --paper v3/paper_*.jsonl        # solved or trained from the best constant (8.27)
+[ -d outputs/S2 ] && CUDA_VISIBLE_DEVICES="" run which_start.md repo/dual_pooling_architecture/server/which_start.py --glue outputs/S2 --harness outputs/M outputs/V3 --paper v3/paper_*.jsonl --tex $O/which_start.tex        # solved or trained from the best constant (8.27)
 run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex        # STS trained for longer (8.15)
 for m in $HELA; do
     run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex        # score after every epoch
