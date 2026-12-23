@@ -25,10 +25,8 @@ def rho(n, D, C, sigma, eta, epochs, B=32):
     return 2 * (C if C > 1 else 1) * math.sqrt(B) * sigma / (eta * epochs * max(n, D))
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--csv")
-    a = ap.parse_args()
+def table():
+    """One dict per task, encoder and recipe whose training labels are here, sorted by rho."""
     from lab import DATA, PAPER, PAPER_HP
     rows = []
     for t in ("sts", "nhp", "sa", "old", "category", "source", "sentiment", "style"):
@@ -54,7 +52,14 @@ def main():
                 recipes += [(f"{m} rows, 500 steps", m, 2e-5, 500 / (m // 32), 32) for m in (250, 1000)]
             for name, m, lr, ep, B in recipes:
                 rows.append(dict(task=t, encoder=enc, recipe=name, n=m, D=D, C=C, sigma=round(sigma, 3), eta=lr, epochs=round(ep, 1), rho=rho(m, D, C, sigma, lr, ep, B)))
-    rows.sort(key=lambda r: r["rho"])
+    return sorted(rows, key=lambda r: r["rho"])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--csv")
+    a = ap.parse_args()
+    rows = table()
     print("| task | encoder | recipe | n | D | C | sigma | eta | epochs | rho |\n|" + "---|" * 10)
     for r in rows:
         print("| " + " | ".join(f"{v:.3g}" if k in ("rho", "eta") else str(v) for k, v in r.items()) + " |")

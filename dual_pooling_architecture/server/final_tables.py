@@ -25,7 +25,8 @@ NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "h
          "head_V3att": "v3, attention views only", "head_V3zero": "v3, zero start", "head_V3zerob": "v3, zero start + intercept", "head_A0": "standard, zero start", "head_V3clsz": "standard, zero start + intercept",
          "head_V3rand": "v3, random queries", "head_V3norel": "v3, no relations", "head_V3deep": "v3, three depths",
          "head_V3seen": "v3, queries see the label", "head_V3train": "v3, trained head",
-         "head_A_hlr1e-3": "standard, 50x head rate", "head_P_hlr1e-3": "HF default, 50x head rate"}
+         "head_A_hlr1e-3": "standard, 50x head rate", "head_P_hlr1e-3": "HF default, 50x head rate",
+         "head_P+z": "HF default, zero start + intercept", "head_V1+z": "dual, published, zero start + intercept", "head_F+z": "dual v2.1, zero start + intercept"}
 
 
 def star(p):
