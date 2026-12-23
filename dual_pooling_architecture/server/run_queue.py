@@ -35,7 +35,8 @@ Crash safety (resume.sh restarts this queue from cron after a reboot or a crash)
   queue (shutdown, reboot, kill of the queue) is not counted, and a power loss leaves no record at all.
 - SIGTERM/SIGINT/SIGHUP to the queue stop its job first (so no runner is left without a queue), then the queue.
 - Before each job the queue waits until the GPU is visible (after a boot the driver can come up late), while other
-  users' processes hold more than 2 GB of GPU memory, and until the memory the job needs is free.
+  users' processes hold more than 2 GB of GPU memory, and until the memory the job needs is free, not counting what the
+  running jobs may still take. One lane at a time checks and starts, so two jobs never count on the same memory.
 - STOP: touch $DP/STOP to stop after the current job; resume.sh does not restart the queue while STOP exists.
 Events (start, done, fail, waits, stops) go to logs/queue_events.log.
 """
@@ -55,6 +56,8 @@ EVENTS = os.path.join(DP, "logs/queue_events.log")
 FAILURES = os.path.join(DP, "logs/failures.json")
 ACTIVE = os.path.join(DP, "ACTIVE_QUEUES")
 LOCK = "/dev/shm/helabert_dp_queue.lock"
+GATE = "/dev/shm/helabert_dp_start.lock"                                    # held while a lane checks the memory and starts a job
+RUNNER = r"^[^ ]*python[^ ]* eval/run_sinhala_glue\.py"
 MAX_TRIES = 3
 NEED_MIB = {"helabert_small_new": 4000, "sinbert_small": 5000}              # GPU memory of a job; every other model: 8000
 child = None
@@ -190,6 +193,27 @@ def free_gpu_mib():
         return 0
 
 
+def runners():
+    return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", RUNNER], capture_output=True, text=True).stdout.split()
+
+
+def promised_mib():
+    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB) minus what it holds already."""
+    out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                         capture_output=True, text=True, timeout=60).stdout
+    held = {p.strip(): int(m) for p, m in (row.split(",") for row in out.strip().splitlines())}
+    total = 0
+    for pid in runners():
+        try:
+            with open(f"/proc/{pid}/cmdline") as f:
+                cmd = f.read().split("\0")
+            model = os.path.basename(cmd[cmd.index("--model") + 1].rstrip("/"))
+        except (OSError, ValueError, IndexError):                           # it has just ended
+            continue
+        total += max(0, NEED_MIB.get(model, 8000) - held.get(pid, 0))
+    return total
+
+
 def runner_alive():
     """The run_sinhala_glue.py processes of ours without a queue, e.g. left over from one killed with SIGKILL."""
     def parent(pid):
@@ -200,9 +224,7 @@ def runner_alive():
                 return f.read()
         except OSError:                                                     # it has just ended
             return "run_queue.py"
-    out = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", r"^[^ ]*python[^ ]* eval/run_sinhala_glue\.py"],
-                         capture_output=True, text=True).stdout.split()
-    return [p for p in out if "run_queue.py" not in parent(p)]
+    return [p for p in runners() if "run_queue.py" not in parent(p)]
 
 
 def claim(job):
@@ -278,8 +300,16 @@ def main():
             continue
         wait_for(gpu_visible, "no GPU visible (driver not up yet?)")
         wait_for(lambda: other_gpu_mib() <= 2048, "other users' processes hold more than 2 GB of GPU memory", 60)
-        wait_for(lambda: free_gpu_mib() >= job["need"], f"less than {job['need']} MiB of GPU memory free for {job['id']}", 20)
         os.makedirs(os.path.dirname(job["log"]), exist_ok=True)
+        gate = open(GATE, "w")
+
+        def room():                                                         # True keeps the gate shut until the job has started
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            if free_gpu_mib() - promised_mib() >= job["need"]:
+                return True
+            fcntl.flock(gate, fcntl.LOCK_UN)
+            return False
+        wait_for(room, f"less than {job['need']} MiB of GPU memory free for {job['id']}", 20)
         event(f"start {job['id']}")
         t0 = time.time()
         with open(job["log"], "a") as log:
@@ -287,6 +317,7 @@ def main():
             log.flush()
             child = subprocess.Popen([PY, "eval/run_sinhala_glue.py", *job["args"]], cwd=REPO, stdout=log,
                                      stderr=subprocess.STDOUT, pass_fds=(held.fileno(),))
+            gate.close()
             rc = child.wait()
             child = None
         held.close()
