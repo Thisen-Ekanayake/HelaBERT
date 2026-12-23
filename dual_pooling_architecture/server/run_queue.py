@@ -62,7 +62,6 @@ LAB = r"^[^ ]*python[^ ]* [^ ]*/lab\.py "                                   # jo
 MAX_TRIES = 3
 # GPU memory of a job: ordinary head; V3* (solved, so more for a moment at the start of a run); V3* on SA and NHP (long pairs). Others: 8000
 NEED_MIB = {"helabert_small_new": (2300, 2700, 4500), "sinbert_small": (5000, 5000, 5000)}
-LAB_MIB = {"helabert_small_new": 1600}                                      # a job of lab.py; every other model: 5000
 child = None
 
 
@@ -200,12 +199,20 @@ def need_mib(model, head, task):
     return NEED_MIB.get(model, (8000,) * 3)[0 if "V3" not in head else 2 if task in ("sa", "nhp") else 1]
 
 
+def lab_need(words):
+    """The same for a job of lab.py, from its arguments. Solving a head on many rows or long pairs is what takes the most."""
+    value = lambda option: words[words.index(option) + 1]                                                    # noqa: E731
+    small = os.path.basename(value("--model").rstrip("/")) == "helabert_small_new"
+    solves = "V3" in value("--heads") and {"source", "sa", "nhp"} & set(value("--tasks").split(","))
+    return (4600 if small else 8000) if solves else 1600 if small else 5000
+
+
 def runners(pattern=RUNNER):
     return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", pattern], capture_output=True, text=True).stdout.split()
 
 
 def promised_mib():
-    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB, LAB_MIB) minus what it holds already."""
+    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB, lab_need) minus what it holds already."""
     out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
                          capture_output=True, text=True, timeout=60).stdout
     held = {p.strip(): int(m) for p, m in (row.split(",") for row in out.strip().splitlines())}
@@ -216,8 +223,7 @@ def promised_mib():
                 with open(f"/proc/{pid}/cmdline") as f:
                     cmd = f.read().split("\0")
                 value = lambda option: cmd[cmd.index(option) + 1]                                            # noqa: E731, B023
-                model = os.path.basename(value("--model").rstrip("/"))
-                need = LAB_MIB.get(model, 5000) if pattern == LAB else need_mib(model, value("--head"), value("--task"))
+                need = lab_need(cmd) if pattern == LAB else need_mib(os.path.basename(value("--model").rstrip("/")), value("--head"), value("--task"))
             except (OSError, ValueError, IndexError):                       # it has just ended
                 continue
             total += max(0, need - held.get(pid, 0))

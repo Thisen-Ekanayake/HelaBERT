@@ -4,7 +4,7 @@
 A line is "<name> <lab.py arguments>"; the job writes v3/<name>.jsonl and v3/logs/<name>.log. Two lines with the same
 name never run at the same time (they would compute the same missing runs twice). lab.py skips runs its output already holds, so after a crash or reboot the same command goes on where it stopped. Finished jobs (exit code 0)
 are listed in v3/labq.done with a hash of the line; failed ones are retried once. touch v3/LABSTOP: start nothing new.
-A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate and run_queue.LAB_MIB).
+A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate, and run_queue.lab_need).
 """
 import argparse
 import fcntl
@@ -66,10 +66,7 @@ def main():
             if line is None:
                 break
             name, args = line.split(None, 1)
-            words = args.split()
-            need = run_queue.LAB_MIB.get(os.path.basename(words[words.index("--model") + 1].rstrip("/")), 5000)
-            if "source" in args and "V3" in args:                                       # 19,000 rows to solve a head on
-                need = max(need, 4600)
+            need = run_queue.lab_need(args.split())
             gate = open(run_queue.GATE, "w")
             fcntl.flock(gate, fcntl.LOCK_EX)                                            # closed again when the job has started
             if run_queue.free_gpu_mib() - run_queue.promised_mib() < need:

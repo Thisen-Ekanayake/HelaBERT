@@ -240,11 +240,14 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     total = steps_epoch * epochs
     if fixed_steps:
         name += f"s{fixed_steps}"
+    lr = getattr(a, "lr", 0) or LR
+    if lr != LR:
+        name += f":lr{lr:g}"
     if getattr(a, "refit", ""):
         head_label = f"{head_name}+r{a.refit.replace(',', '')}"
-    head_lr = LR * getattr(net.head, "lr_mult", 1.0)
-    opt = torch.optim.AdamW([{"params": list(net.encoder.parameters()), "lr": LR},
-                             {"params": list(net.head.parameters()), "lr": head_lr}], lr=LR, eps=1e-8,
+    head_lr = lr * getattr(net.head, "lr_mult", 1.0)
+    opt = torch.optim.AdamW([{"params": list(net.encoder.parameters()), "lr": lr},
+                             {"params": list(net.head.parameters()), "lr": head_lr}], lr=lr, eps=1e-8,
                             weight_decay=WD, fused=True)
     sched = get_linear_schedule_with_warmup(opt, math.ceil(total * WARMUP), total)
     scaler = torch.amp.GradScaler("cuda")
@@ -425,6 +428,7 @@ def main():
     ap.add_argument("--mix", action="store_true", help="also score the mixture of the start and the best checkpoint")
     ap.add_argument("--n-train", default="0", help="learning curve: train on the first N rows of a random order (comma list)")
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
+    ap.add_argument("--lr", type=float, default=0, help="peak learning rate of the whole model instead of 2e-5 (not with --paper)")
     ap.add_argument("--refit", default="", help="solve heads with a closed-form start again after these epochs, e.g. 1 or 1,2")
     ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
     ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
@@ -456,7 +460,7 @@ def main():
         return
     for t, n in ((t, int(n)) for t in a.tasks.split(",") for n in a.n_train.split(",")):
         task = Task(t, tok, a.test)
-        a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "")
+        a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "") + (f":lr{a.lr:g}" if a.lr not in (0, LR) else "")
         for run in runs:
             for h in a.heads.split(","):
                 if (a.model_name, t, h + (f"+r{a.refit.replace(',', '')}" if a.refit else ""), run, a.seed) in done:
