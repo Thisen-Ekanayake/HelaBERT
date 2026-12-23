@@ -29,7 +29,13 @@ for e in 0 1; do        # which part does it (8.14): all epochs, one epoch
     run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean V3att --show A V3cls V3mean V3att --tex $O/paper_parts_e$e.tex
     run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A
 done
-run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl        # every head at its own best learning rate (8.13)
+run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl --vs A P V1        # every head at its own best learning rate (8.13, 8.18)
+run published.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl --vs V1 A P --at 2e-5        # the published head on Sinhala-GLUE (8.18)
+run published_std.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl --ref V1 --vs A P --at 2e-5
+if [ -s v3/glue_b.jsonl ]; then
+    run published_base.md repo/dual_pooling_architecture/server/lr_report.py v3/glue_b.jsonl --vs V1 A
+    run published_std_base.md repo/dual_pooling_architecture/server/lr_report.py v3/glue_b.jsonl --ref V1 --vs A
+fi
 run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex        # STS trained for longer (8.15)
 for m in $HELA; do
     run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex        # score after every epoch
