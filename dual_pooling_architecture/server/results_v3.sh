@@ -6,33 +6,36 @@ source env.sh
 R=${1:-10000}; O=results_v3; mkdir -p $O
 ALL="outputs/M outputs/V3 outputs/T1 outputs/T2 outputs/T3"
 HELA="helabert_small_new helabert_base"; OTHER="sinbert_small xlm_roberta_base sinbert_large"
-run() { local out=$1; shift; nice python "$@" > "$O/$out" 2> "$O/$out.err" && rm "$O/$out.err"; }          # an .err file stays only if it failed
-run main.md final_tables.py $ALL --models $HELA --show head_A head_P --reps "$R" --tex $O/main.tex &
-run heads.md final_tables.py $ALL --models $HELA --first 5 --show head_A head_P head_B head_F head_A_hlr1e-3 head_P_hlr1e-3 --reps "$R" --tex $O/heads.tex &
-run claims.md claims.py $ALL --reps "$R" &
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1      # the server is shared: at most six jobs at a time, one thread each
+run() {         # run FILE SCRIPT ARGS...: a table appears when it is complete; an .err file stays only if it failed
+    while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n; done
+    { nice python "${@:2}" > "$O/$1.part" 2> "$O/$1.err" && mv "$O/$1.part" "$O/$1" && rm "$O/$1.err"; } &
+}
+run main.md final_tables.py $ALL --models $HELA --show head_A head_P --reps "$R" --tex $O/main.tex
+run heads.md final_tables.py $ALL --models $HELA --first 5 --show head_A head_P head_B head_F head_A_hlr1e-3 head_P_hlr1e-3 --reps "$R" --tex $O/heads.tex
+run claims.md claims.py $ALL --reps "$R"
 run ablations.md final_tables.py $ALL --models $HELA --first 5 --base head_V3cls --reps "$R" --tex $O/ablations.tex \
-    --show head_V3cls head_V3cold head_V3mean head_V3rand head_V3norel head_V3deep head_V3seen head_V3train &
-wait
-run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head_A head_F --reps "$R" --tex $O/encoders.tex &
-run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R" &
+    --show head_V3cls head_V3cold head_V3mean head_V3rand head_V3norel head_V3deep head_V3seen head_V3train
+run encoders.md final_tables.py $ALL --models $HELA $OTHER --first 5 --show head_A head_F --reps "$R" --tex $O/encoders.tex
+run other_encoders.md final_tables.py $ALL --models $OTHER --show head_A head_B head_F --reps "$R"
 for n in 250 1000; do
-    run lc_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_A_n$n --show head_A_n$n head_P_n$n head_P_hlr1e-3_n$n --reps "$R" --tex $O/lc_$n.tex &
+    run lc_$n.md final_tables.py outputs/LC --ref head_V3_n$n --base head_A_n$n --show head_A_n$n head_P_n$n head_P_hlr1e-3_n$n --reps "$R" --tex $O/lc_$n.tex
 done
 export PYTHONPATH=.
-run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex &
+run paper_tasks.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --vs A V1 P F A@50 P@50 --show A P V1 F A@50 P@50 --tex $O/paper_tasks.tex
 run paper_tasks_1epoch.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs 1 --full A \
-    --vs A A@50 P P@50 V1 --show A P V1 A@50 P@50 --tex $O/paper_tasks_1epoch.tex &
-for e in 0 1; do                                                                    # which part does it (8.14): all epochs, one epoch
-    run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean --show A V3cls V3mean --tex $O/paper_parts_e$e.tex &
-    run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A &
+    --vs A A@50 P P@50 V1 --show A P V1 A@50 P@50 --tex $O/paper_tasks_1epoch.tex
+for e in 0 1; do        # which part does it (8.14): all epochs, one epoch
+    run paper_parts_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --vs V3cls V3mean --show A V3cls V3mean --tex $O/paper_parts_e$e.tex
+    run paper_solved_e$e.md repo/dual_pooling_architecture/server/paper_report.py v3/paper_*.jsonl --epochs $e --ref V3cls --vs A --show A
 done
-run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl &             # every head at its own best learning rate (8.13)
-run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex &       # STS trained for longer (8.15)
+run lr.md repo/dual_pooling_architecture/server/lr_report.py v3/lr_*.jsonl        # every head at its own best learning rate (8.13)
+run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex        # STS trained for longer (8.15)
 for m in $HELA; do
-    run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex &       # score after every epoch
+    run curves_$m.md repo/dual_pooling_architecture/server/curves.py v3/paper_*.jsonl --model $m --tex $O/curves_$m.tex        # score after every epoch
 done
-run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl &
-run paper_tables.log repo/dual_pooling_architecture/server/paper_tables.py --out $O/tex --reps "$R" &       # the LaTeX tables of dual_pooling_v3.tex
-run runs.md summarize.py $ALL --ref head_V3 --vs head_A head_P &                        # restarts, best dev score, minutes per run of every head
+run movement.md repo/dual_pooling_architecture/server/movement.py v3/*.jsonl
+run paper_tables.log repo/dual_pooling_architecture/server/paper_tables.py --out $O/tex --reps "$R"        # the LaTeX tables of dual_pooling_v3.tex
+run runs.md summarize.py $ALL --ref head_V3 --vs head_A head_P        # restarts, best dev score, minutes per run of every head
 wait
 ls -l $O
