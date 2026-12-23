@@ -7,7 +7,8 @@ Primary: macro F1 (x100) of the model after the last epoch, mean +/- std over th
 t-interval corrected for overlapping training sets (Nadeau and Bengio 2003: variance s^2 (1/k + n_test / n_train)), Holm over all
 rows of a comparison; then the mean over the tasks of an encoder, taken per seed and tested in the same way. `start` is the closed-form
 start before any training. Secondary: the same runs under the paper's reporting rule, the best epoch of the best seed by test macro F1.
---epochs N: the runs of lab.py --paper --epochs N instead (ablation_plan.md 8.12); --full A: also --ref after N epochs minus A after all."""
+--epochs N: the runs of lab.py --paper --epochs N instead (ablation_plan.md 8.12); --full A: also --ref after N epochs minus A after all.
+A run that collapsed (one class for every test text) counts like every other; the comparisons it touches are shown once more without its seed (8.17)."""
 import argparse
 import json
 import math
@@ -24,6 +25,10 @@ MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-bas
 NAMES = {"A": "standard", "P": "HF default", "V1": "dual, published", "F": "dual v2.1", "A_warm": "standard + start",
          "A@50": "standard, 50x head rate", "P@50": "HF default, 50x head rate",
          "V3": "v3", "V3cls": "standard, solved", "V3mean": "v3, mean view only", "V3att": "v3, attention view only"}
+
+
+def collapsed(r):
+    return len(set(r["pred"])) == 1
 
 
 def corrected_t(d, ratio):
@@ -69,15 +74,20 @@ def main():
         st = [100 * R[c][a.ref, i]["curve"][0][1] for i in runs(c, a.ref) if R[c][a.ref, i]["curve"][0][0] == 0]
         print(f"| {MODELS[c[0]]} | {TASKS[c[1]]} | " + " | ".join(show) + (f" | {np.mean(st):.2f} |" if st else " | - |"))
         tex.append((c, v, top))
+    dead = {c: {h: x for h in heads if (x := [R[c][h, i]["seed"] for i in runs(c, h) if collapsed(R[c][h, i])])} for c in cells}
+    if any(dead.values()):
+        print("\nCollapsed runs (one class for every test text): " + "; ".join(f"{MODELS[c[0]]}, {TASKS[c[1]]}: " + ", ".join(
+            f"{name(h)} {len(x)} of {len(runs(c, h))} (seed {', '.join(map(str, x))})" for h, x in dead[c].items()) for c in cells if dead[c]) + ".")
     diff = {}
 
     def compare(h, other, title):
-        rows = []
+        rows, bad = [], {}
         for c in cells:
             d = {i: 100 * (R[c][a.ref, i]["last"] - other[c][h, i]["last"]) for i in runs(c, a.ref) if (h, i) in other.get(c, {})}
             if d:
                 r = R[c][a.ref, min(d)]
                 rows.append((c, d, corrected_t(list(d.values()), r["n_test"] / r["n_train"]), r["n_test"] / r["n_train"]))
+                bad[c] = {i: R[c][a.ref, i]["seed"] for i in d if collapsed(R[c][a.ref, i]) or collapsed(other[c][h, i])}
         if not rows:
             return
         print(f"\n| {title} | mean | 95% interval (corrected) | wins | p | Holm p |\n|---|---|---|---|---|---|")
@@ -92,6 +102,17 @@ def main():
                 m, lo, hi, p = corrected_t(v, float(np.mean([x[3] for x in some])))
                 who = MODELS[some[0][0][0]] if len({x[0][0] for x in some}) == 1 else "both encoders"
                 print(f"| **{who}, mean of {len(some)}** | {m:+.2f} | [{lo:+.2f}, {hi:+.2f}] | {sum(x > 0 for x in v)}/{len(v)} | {fmt_p(p)} | - |")
+        for m in MODELS:                                                    # after the fact (8.17): the same without the seeds of collapsed runs
+            some, out = [x for x in rows if x[0][0] == m], {i: s for c in bad if c[0] == m for i, s in bad[c].items()}
+            if out:
+                note = "without seed " + ", ".join(str(out[i]) for i in sorted(out))
+                seeds = [i for i in sorted(set.intersection(*(set(x[1]) for x in some))) if i not in out]
+                lines = [(f"{MODELS[m]}, {TASKS[c[1]]}, {note}", [x for i, x in d.items() if i not in bad[c]], ratio) for c, d, _, ratio in some if bad[c]]
+                if len(some) > 1:
+                    lines.append((f"{MODELS[m]}, mean of {len(some)}, {note}", [float(np.mean([x[1][i] for x in some])) for i in seeds], float(np.mean([x[3] for x in some]))))
+                for what, v, ratio in lines:
+                    mean, lo, hi, p = corrected_t(v, ratio) if v else [float("nan")] * 4
+                    print(f"| *{what}* | {mean:+.2f} | [{lo:+.2f}, {hi:+.2f}] | {sum(x > 0 for x in v)}/{len(v)} | {fmt_p(p)} | - |")
     for h in a.vs:
         compare(h, R, f"{name(a.ref)} − {name(h)}")
     for h in a.full:

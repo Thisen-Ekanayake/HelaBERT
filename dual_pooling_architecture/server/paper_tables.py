@@ -9,7 +9,8 @@ parts.tex     ablations: what is lost when a part of v3 is taken out
 paper.tex     the four tasks of the paper after one epoch and after all epochs
 few.tex       250 and 1,000 training rows
 A star: p < 0.05 in all planned tests (ablation_plan.md, section 8): for a cell, paired t over the runs and bootstrap over the test rows, each after Holm over the
-table; for a mean, the same two tests of the mean (8.5); for the paper's tasks the corrected t (8.6). What has no runs yet is left out."""
+table; for a mean, the same two tests of the mean (8.5); for the paper's tasks the corrected t (8.6). What has no runs yet is left out.
+A dagger: one of the runs behind this score collapsed (one class for every test text; 8.17)."""
 import argparse
 import json
 import os
@@ -117,7 +118,7 @@ def difference_table(a, name, variants, first, sign):
 
 
 def paper_table(a):
-    from paper_report import corrected_t, holm
+    from paper_report import collapsed, corrected_t, holm
     R = defaultdict(dict)                                                       # (protocol, model, task) -> (head, run) -> record
     for fn in a.paper:
         for r in map(json.loads, open(fn)):
@@ -145,7 +146,8 @@ def paper_table(a):
             line = [PAPER.get(t, "mean")]
             for mode in modes:
                 cells = [(mode, m, x) for x in (have if t == "mean" else [t])]
-                line += scores([float(np.mean([value(c, h, i) for c in cells for i in range(5)])) for h in heads])
+                line += [s + r"$^{\dagger}$" * any(collapsed(R[c][h, i]) for c in cells for i in range(5)) for h, s in zip(heads, scores(
+                    [float(np.mean([value(c, h, i) for c in cells for i in range(5)])) for h in heads]))]
                 for h in ("A", "V1"):
                     d, q = difference(cells, h)
                     line.append(signed(d, (q if t == "mean" else p[mode, h][m, t]) < .05))
