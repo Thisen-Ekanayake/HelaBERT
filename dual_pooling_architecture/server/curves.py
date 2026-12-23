@@ -45,7 +45,7 @@ def main():
         for h, c in panels[t].items():
             c = dict(c)
             print(f"| {NAMES.get(h, h)} | " + " | ".join(f"{c[e]:.2f}" if e in c else "-" for e in range(last + 1)) + " |")
-    if not a.tex:
+    if not a.tex or not panels:
         return
     wide = (15.8 - 1.1 - 0.9 * (len(panels) - 1)) / len(panels)                  # cm per panel, for a text width of 16 cm
     out = [r"\begin{tikzpicture}"]
