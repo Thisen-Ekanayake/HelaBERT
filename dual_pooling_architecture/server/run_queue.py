@@ -200,15 +200,18 @@ def need_mib(model, head, task):
 
 
 def lab_need(words):
-    """The same for a job of lab.py, from its arguments (it solves large heads on the CPU). Measured with batches of 32: NHP and SA have texts of up to 512 tokens."""
+    """The same for a job of lab.py, from its arguments (it solves large heads on the CPU). Batches of 32; NHP and SA have texts of up to 512 tokens.
+    HelaBERT: measured (base on NHP held up to 12,078 MiB; base on STS ran out of memory at 5,820 and wanted 230 more, and needs 3,470 with --budget 2048); the other encoders: estimated from
+    it by their number of weights and layers. `fixed` is what does not depend on --budget: weights, gradients, Adam's averages and the best state."""
     value = lambda option: words[words.index(option) + 1]                                                    # noqa: E731
     model, v3 = os.path.basename(value("--model").rstrip("/")), "V3" in value("--heads")
     long = bool({"nhp", "sa"} & set(value("--tasks").split(",")))
     if model == "helabert_small_new":
         return 2700 if long else 2300 if v3 else 1600
-    if model == "xlm_roberta_base":
-        return 12500 if long else 8500                                      # 250,000 word pieces, with their gradients and Adam's averages
-    return (9000 if v3 else 8500) if long else 5000
+    fixed, need = {"xlm_roberta_base": (6100, 13500 if long else 9600),       # 250,000 word pieces
+                   "sinbert_small": (2100, 5600 if long else 3900)}.get(model, (2700, (12100 if v3 else 8500) if long else 6200))
+    budget = int(value("--budget")) if "--budget" in words else 8192          # padded tokens per group; evaluation takes four times as many
+    return need if budget >= 8192 else round(fixed + (need - fixed) * budget / 8192) + 800
 
 
 def runners(pattern=RUNNER):
