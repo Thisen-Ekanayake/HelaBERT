@@ -96,10 +96,10 @@ from sinhala_glue.tasks.semantic_textual_similarity.evaluation import pearson_co
 from sinhala_glue.tasks.sentiment_analysis.evaluation import macro_f1, weighted_f1  # noqa: E402
 from sinhala_glue.text_classification.text_classification_model import TextClassificationModel  # noqa: E402
 from sinhala_glue.token_classification.token_classification_model import TokenClassificationModel  # noqa: E402
-from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier  # noqa: E402
+from dual_pooling_em import EM_VARIANTS, EMDualPoolingClassifier, choose_start  # noqa: E402
 from dual_pooling_head import VARIANTS, DualPoolingClassifier, pool_stats  # noqa: E402
 
-HEADS = ["P"] + list(VARIANTS) + list(EM_VARIANTS)
+HEADS = ["P"] + list(VARIANTS) + list(EM_VARIANTS) + ["V3auto"]
 
 DATA = os.path.join(ROOT, "data/sinhala-glue")
 TASKS = ["sa", "old", "nhp", "sts", "ner", "otd"]
@@ -342,6 +342,15 @@ def set_head(model, a, num_labels, train, labels_list):
     seed_all(seed)  # the same data order for every head
     params = dict(model.model.named_parameters())
     return {"n_head_params": sum(params[n].numel() for n in names), **extra}
+
+
+def pick_head(a, args, hidden, num_labels, train, labels_list):
+    """V3auto: V3 (solved) or V3zerob (trained from the best constant prediction), computed from the recipe and the train rows
+    before training (choose_start; dual_pooling_v3.md, 6.3). Returns the options with that head, and what to record."""
+    y = [labels_list.index(v) if labels_list else v for v in train["labels"]]
+    head, rho = choose_start(y, num_labels, hidden, "text_a" in train.columns, args.learning_rate, args.num_train_epochs,
+                             args.train_batch_size * args.gradient_accumulation_steps)
+    return argparse.Namespace(**{**vars(a), "head": head}), {"picked": head, "rho": rho}
 
 
 def diagnose(best, to_predict, preds, kind, labels_list, batch_size=32, steer_examples=512):
@@ -607,12 +616,17 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         model = TextClassificationModel("auto", a.model, num_labels=num_labels, args=args, use_cuda=cuda,
                                         trust_remote_code=True)
         check_framing(model.tokenizer, a.model, log=first)
-        if a.head:
-            extra.update(set_head(model, a, num_labels, temp_train, labels_list))
+        h = a  # the options of this run's head
+        if a.head == "V3auto":
+            h, picked = pick_head(a, args, model.model.config.hidden_size, num_labels, temp_train, labels_list)
+            extra.update(picked)
+            print(f"   run {i}: rho {picked['rho']:.1f}, head {h.head}", flush=True)
+        if h.head:
+            extra.update(set_head(model, h, num_labels, temp_train, labels_list))
             if first:
-                print(f"   head {a.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
+                print(f"   head {h.head}: {type(model.model).__name__}, {extra['n_head_params']:,} head parameters"
                       f", head lr {a.head_lr or args.learning_rate}", flush=True)
-        if a.head in EM_VARIANTS:
+        if h.head in EM_VARIANTS:
             fitted = model.model.head.out.weight.detach().clone()
         model.train_model(temp_train, eval_df=temp_eval, **metrics)
         del model  # off the GPU before the best checkpoint is loaded
@@ -620,10 +634,10 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         best = TextClassificationModel("auto", args.best_model_dir, num_labels=num_labels, args=args,
                                        use_cuda=cuda, trust_remote_code=True)
         check_framing(best.tokenizer, args.best_model_dir)
-        if a.head and a.head != "P":  # the harness reloads its own head class; put the trained one back
-            best.model = (EMDualPoolingClassifier if a.head in EM_VARIANTS else
+        if h.head and h.head != "P":  # the harness reloads its own head class; put the trained one back
+            best.model = (EMDualPoolingClassifier if h.head in EM_VARIANTS else
                           DualPoolingClassifier).from_pretrained(args.best_model_dir)
-        if a.head in EM_VARIANTS:  # how far training moved the fitted classifier: 0 for a frozen head
+        if h.head in EM_VARIANTS:  # how far training moved the fitted classifier: 0 for a frozen head
             extra["start"]["moved"] = float((best.model.head.out.weight.to(fitted) - fitted).abs().max())
         preds, _ = best.predict(to_predict)
         preds = [p.item() if hasattr(p, "item") else p for p in preds]
@@ -633,7 +647,7 @@ def run_attempt(task, a, i, attempt, manual_seed, prev, runs, task_dir, data, cu
         else:
             scores = {"macro_f1": macro_f1(test_gold, preds), "weighted_f1": weighted_f1(test_gold, preds)}
         dump = {"pred": preds}
-        if a.head in VARIANTS:
+        if h.head in VARIANTS:
             extra["diagnostics"], dump["diag"] = diagnose(best, to_predict, preds, kind, labels_list)
 
     progress = pd.read_csv(os.path.join(out_dir, "training_progress_scores.csv"))
@@ -684,7 +698,8 @@ def main():
                                                           "--runs also adds runs to a finished folder")
     ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
                                                   "+ linear), A-J, A0 = dual pooling variants (VARIANTS), V3... = dual "
-                                                  "pooling with the closed-form start (EM_VARIANTS)")
+                                                  "pooling with the closed-form start (EM_VARIANTS), V3auto = V3 or "
+                                                  "V3zerob, chosen by the recipe before training")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
     ap.add_argument("--restart-below", metavar="X | const+M",
