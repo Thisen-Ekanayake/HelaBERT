@@ -73,7 +73,8 @@ def choose_start(labels, num_labels: int, hidden: int, pair: bool, lr: float, ep
     """Solve the head ("V3") or train it from the best constant prediction ("V3zerob")? Returns the name of the variant and rho, the ridge penalty that a fine-tuning
     recipe implies for a head trained from zero, in units of the mean eigenvalue of its features (dual_pooling_v3.md, Proposition 10). A large rho: training is too
     short to move the head where it has to go, so solve it. lr is the peak rate of a schedule with linear warm-up and decay, hidden the width of the encoder. The limit
-    was fixed before the runs that test it; between 5 and 40 the two starts differ by little."""
+    was fixed before the runs that test it; between 5 and 40 the two starts differ by little. Tested on HelaBERT (24 comparisons). It does not see the encoder: with
+    XLM-R-base it says "V3zerob" for STS, where "V3" is 8.8 points better. With another encoder than HelaBERT take "V3"."""
     y = torch.as_tensor(labels)
     if num_labels > 1:
         p = torch.bincount(y.long(), minlength=num_labels).double() / len(y)

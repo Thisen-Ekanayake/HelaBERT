@@ -699,7 +699,8 @@ def main():
     ap.add_argument("--head", choices=HEADS, help="classification head for sa/old/nhp/sts: P = the harness's (pooler "
                                                   "+ linear), A-J, A0 = dual pooling variants (VARIANTS), V3... = dual "
                                                   "pooling with the closed-form start (EM_VARIANTS), V3auto = V3 or "
-                                                  "V3zerob, chosen by the recipe before training")
+                                                  "V3zerob, chosen by the recipe before training (for HelaBERT; with "
+                                                  "other encoders use V3)")
     ap.add_argument("--head-lr", type=float, help="peak learning rate of the head's parameters (default: the shared "
                                                   "2e-5); needs --head")
     ap.add_argument("--restart-below", metavar="X | const+M",
