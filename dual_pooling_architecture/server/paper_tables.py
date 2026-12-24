@@ -8,6 +8,7 @@ heads.tex     the other heads: v3 minus each of them, mean over the tasks
 parts.tex     ablations: what is lost when a part of v3 is taken out
 paper.tex     the four tasks of the paper after one epoch and after all epochs
 few.tex       250 and 1,000 training rows
+encoders.tex  the main comparison on two other encoders (own trainer, another random start in every run)
 A star: p < 0.05 in all planned tests (ablation_plan.md, section 8): for a cell, paired t over the runs and bootstrap over the test rows, each after Holm over the
 table; for a mean, the same two tests of the mean (8.5); for the paper's tasks the corrected t (8.6). What has no runs yet is left out.
 A dagger: one of the runs behind this score collapsed (one class for every test text; 8.17)."""
@@ -22,6 +23,7 @@ import bootstrap
 from summarize import runs_by_index
 
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
+OTHERS = {"sinbert_small": "SinBERT-small", "xlm_roberta_base": "XLM-R-base"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
@@ -59,10 +61,10 @@ def pool(rows):
     return x["mean"], max(x["p_t"], x["p_b"]) < .05
 
 
-def compare(folders, ref, others, reps, first=0):
+def compare(folders, ref, others, reps, first=0, models=MODELS):
     """All comparisons with at least five runs, so a job that is still running shows nothing instead of a half-finished number. In the lab's folder, where collapsed runs are
     missing, both heads must have five runs in all and share three."""
-    rows = bootstrap.compare(argparse.Namespace(folders=folders, ref=ref, vs=others, reps=reps, seed=0, chunk=250, models=list(MODELS),
+    rows = bootstrap.compare(argparse.Namespace(folders=folders, ref=ref, vs=others, reps=reps, seed=0, chunk=250, models=list(models),
                                                 tasks=list(TASKS), first=first, shared=True))
     if folders != LAB:
         return [r for r in rows if r["runs"] >= 5]
@@ -86,21 +88,26 @@ def heading(body, text, columns):
     body += ([r"\midrule"] if body else []) + [rf"\multicolumn{{{columns}}}{{@{{}}l}}{{\emph{{{text}}}}} \\"]
 
 
-def main_table(a):
-    rows, res = compare(FOLDERS, "head_V3", ["head_A", "head_P"], a.reps), bootstrap.read(FOLDERS, 0)
+def main_table(a, name="main.tex", models=MODELS, folders=FOLDERS):
+    rows, res = compare(folders, "head_V3", ["head_A", "head_P"], a.reps, models=models), bootstrap.read(folders, 0)
     by, body = {(r["model"], r["task"], r["other"]): r for r in rows}, []
-    for m in MODELS:
+    for m in models:
         have = [t for t in TASKS if (m, t, "head_A") in by and (m, t, "head_P") in by]
         if not have:
             continue
-        heading(body, MODELS[m], 6)
-        mean = lambda t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))                   # noqa: E731, B023
+        heading(body, models[m], 6)
+
+        def mean(t, h, heads=("head_A", "head_P", "head_V3")):
+            """Over the runs that all three heads have (in the lab's folder collapsed runs are missing)."""
+            v = {x: runs_by_index(res[m, t][x][0]) for x in heads}                                          # noqa: B023
+            return float(np.mean([v[h][i] for i in set.intersection(*map(set, v.values()))]))
         for t in have:
             body.append(rows_of([TASKS[t], *scores([mean(t, h) for h in ("head_A", "head_P", "head_V3")]),
                                  *(signed(by[m, t, h]["mean"], sure(by[m, t, h])) for h in ("head_A", "head_P"))]))
-        body.append(rows_of([r"mean", *scores([float(np.mean([mean(t, h) for t in have])) for h in ("head_A", "head_P", "head_V3")]),
+        body.append(rows_of(["mean" if len(have) == len(TASKS) else f"mean ({len(have)})", *scores([float(np.mean([mean(t, h) for t in have])) for h in ("head_A", "head_P", "head_V3")]),
                              *(signed(*pool([by[m, t, h] for t in have])) for h in ("head_A", "head_P"))]))
-    table(os.path.join(a.out, "main.tex"), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
+    if body or models is MODELS:
+        table(os.path.join(a.out, name), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
 
 
 def merged(others, reps, first):
@@ -259,6 +266,7 @@ def main():
     start_table(a)
     paper_table(a)
     few_table(a)
+    main_table(a, "encoders.tex", OTHERS, LAB)
 
 
 if __name__ == "__main__":
