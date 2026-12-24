@@ -350,6 +350,9 @@ def pick_head(a, args, hidden, num_labels, train, labels_list):
     y = [labels_list.index(v) if labels_list else v for v in train["labels"]]
     head, rho = choose_start(y, num_labels, hidden, "text_a" in train.columns, args.learning_rate, args.num_train_epochs,
                              args.train_batch_size * args.gradient_accumulation_steps)
+    if head != "V3" and "helabert" not in os.path.basename(os.path.normpath(a.model)).lower():
+        print(f"warning: V3auto picked {head} (rho {rho:.1f}), but the rule is tested with HelaBERT only. With XLM-R-base on "
+              "sts it was 8.8 points worse than V3. Use --head V3 with other encoders.", flush=True)
     return argparse.Namespace(**{**vars(a), "head": head}), {"picked": head, "rho": rho}
 
 
