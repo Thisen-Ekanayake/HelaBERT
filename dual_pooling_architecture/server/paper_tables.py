@@ -32,7 +32,7 @@ HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("h
 SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Published dual"), ("head_V3clsz", "Standard, best const."),
          ("head_F+z", "Earlier dual, best const."), ("head_V3zerob", "Ours, best const.")]
 STARTS = [("random start", "head_A", "head_V3cold"), ("best constant", "head_V3clsz", "head_V3zerob"), ("solved", "head_V3cls", "head_V3")]
-PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "attention with random queries"),
+PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "random queries"),
          ("head_V3norel", "no token relations (pairs)"),
          ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
          ("head_V3cold", "random start, trained"), ("head_V3zerob", "best constant, trained"), ("head_V3deep", "tokens of three depths")]
