@@ -139,7 +139,8 @@ def fmt_p(p):
 def compare(a):
     """One dict per (model, task, other head) for the options of main(): folders, ref, vs, reps, seed, chunk, tasks, models, first.
     a.shared (final_tables.py): the same resamples of a task's test rows for every model, and the resampled and per-run differences
-    are returned too ("d_boot", "d_runs"), so that they can be averaged over models and tasks."""
+    are returned too ("d_boot", "d_runs"), so that they can be averaged over models and tasks.
+    a.clusters {task: cluster of every test row, 0, 1, ...}: rows that share a text are drawn together."""
     sys.path.insert(0, RUNNER_DIR)
     import run_sinhala_glue as rsg  # the runner's loaders and the harness's metric functions
     loaders = {"sa": rsg.data_sa, "old": rsg.data_old, "nhp": rsg.data_nhp, "sts": rsg.data_sts}
@@ -183,9 +184,12 @@ def compare(a):
         shared = getattr(a, "shared", False)
         rng = np.random.default_rng([a.seed, zlib.crc32((task if shared else f"{model}/{task}").encode())])
         boot = defaultdict(list)
+        c = getattr(a, "clusters", {}).get(task)
+        m = n if c is None else int(max(c)) + 1
         checked = False
         for start in range(0, a.reps, a.chunk):
-            W = rng.multinomial(n, np.full(n, 1.0 / n), size=min(a.chunk, a.reps - start)).astype(np.float64)
+            W = rng.multinomial(m, np.full(m, 1.0 / m), size=min(a.chunk, a.reps - start)).astype(np.float64)
+            W = W if c is None else W[:, c]
             gold_r = gold_ranks(W) if reg else None
             for key, fn in fns.items():
                 boot[key].append(100 * (fn(W, gold_r) if reg else fn(W)))
