@@ -88,7 +88,8 @@ def heading(body, text, columns):
     body += ([r"\midrule"] if body else []) + [rf"\multicolumn{{{columns}}}{{@{{}}l}}{{\emph{{{text}}}}} \\"]
 
 
-def main_table(a, name="main.tex", models=MODELS, folders=FOLDERS):
+def main_table(a, name="main.tex", models=MODELS, folders=FOLDERS, every=None):
+    """every: folder with all runs; where folders leaves out failed ones of these heads, the mean over all runs is added below the other"""
     rows, res = compare(folders, "head_V3", ["head_A", "head_P"], a.reps, models=models), bootstrap.read(folders, 0)
     by, body = {(r["model"], r["task"], r["other"]): r for r in rows}, []
     for m in models:
@@ -106,6 +107,12 @@ def main_table(a, name="main.tex", models=MODELS, folders=FOLDERS):
                                  *(signed(by[m, t, h]["mean"], sure(by[m, t, h])) for h in ("head_A", "head_P"))]))
         body.append(rows_of(["mean" if len(have) == len(TASKS) else f"mean ({len(have)})", *scores([float(np.mean([mean(t, h) for t in have])) for h in ("head_A", "head_P", "head_V3")]),
                              *(signed(*pool([by[m, t, h] for t in have])) for h in ("head_A", "head_P"))]))
+        if every:
+            full = bootstrap.read(every, 0); n = lambda r, t, h: len(runs_by_index(r[m, t][h][0]))              # noqa: E702, E731
+            if any(n(full, t, h) > n(res, t, h) for t in have for h in ("head_A", "head_P", "head_V3")):
+                al = {(r["task"], r["other"]): r for r in compare(every, "head_V3", ["head_A", "head_P"], a.reps, models={m: models[m]})}
+                every_mean = lambda h: float(np.mean([np.mean(list(runs_by_index(full[m, t][h][0]).values())) for t in have]))      # noqa: E731
+                body.append(rows_of(["mean, all runs", *scores([every_mean(h) for h in ("head_A", "head_P", "head_V3")]), *(signed(*pool([al[t, h] for t in have])) for h in ("head_A", "head_P"))]))
     if body or models is MODELS:
         table(os.path.join(a.out, name), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
 
@@ -268,7 +275,7 @@ def main():
     start_table(a)
     paper_table(a)
     few_table(a)
-    main_table(a, "encoders.tex", OTHERS, LAB)
+    main_table(a, "encoders.tex", OTHERS, LAB, LAB_ALL)
 
 
 if __name__ == "__main__":
