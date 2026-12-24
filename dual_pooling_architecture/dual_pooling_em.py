@@ -69,6 +69,22 @@ EM_VARIANTS = {
 }
 
 
+def choose_start(labels, num_labels: int, hidden: int, pair: bool, lr: float, epochs: float, batch_size: int, limit: float = 40.0):
+    """Solve the head ("V3") or train it from the best constant prediction ("V3zerob")? Returns the name of the variant and rho, the ridge penalty that a fine-tuning
+    recipe implies for a head trained from zero, in units of the mean eigenvalue of its features (dual_pooling_v3.md, Proposition 10). A large rho: training is too
+    short to move the head where it has to go, so solve it. lr is the peak rate of a schedule with linear warm-up and decay, hidden the width of the encoder. The limit
+    was fixed before the runs that test it; between 5 and 40 the two starts differ by little."""
+    y = torch.as_tensor(labels)
+    if num_labels > 1:
+        p = torch.bincount(y.long(), minlength=num_labels).double() / len(y)
+        sigma = (p * (1 - p)).mean().sqrt().item()
+    else:
+        sigma = y.double().std(unbiased=False).item()
+    D = hidden * (1 + (10 if pair else 1) * (1 + max(num_labels, 2)))        # [CLS] and, per stream, the mean and one view per class
+    rho = 2 * num_labels * batch_size ** 0.5 * sigma / (lr * epochs * max(len(y), D))
+    return ("V3zerob" if rho < limit else "V3"), rho
+
+
 # ---------------------------------------------------------------- closed-form classifier
 
 def standardise(X: torch.Tensor, block: int = 4096):
