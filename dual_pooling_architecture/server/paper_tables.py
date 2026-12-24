@@ -212,27 +212,34 @@ def paper_table(a):
 
 
 def few_table(a):
-    body = []
-    for n in (250, 1000):
-        ref, others = f"head_V3_n{n}", [f"head_A_n{n}", f"head_P_n{n}", f"head_P_hlr1e-3_n{n}"]
-        rows = compare(LAB, ref, others, a.reps)
-        res = bootstrap.read(LAB, 0)
-        for m in MODELS:
-            have = [t for t in TASKS if all(any(r["model"] == m and r["task"] == t and r["other"] == h for r in rows) for h in others)]
-            if len(have) < len(TASKS):
-                continue
-            mean = lambda t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))               # noqa: E731, B023
-            default = max(others[1:], key=lambda h: np.mean([mean(t, h) for t in have]))                   # the better of its two learning rates
-            by = {(r["task"], r["other"]): r for r in rows if r["model"] == m}
-            heading(body, MODELS[m] + ", " + f"{n:,}".replace(",", "{,}") + " rows", 6)
-            for t in have + ["mean"]:
-                some = have if t == "mean" else [t]
-                line = [TASKS.get(t, "mean"), *scores([float(np.mean([mean(x, h) for x in some])) for h in (others[0], default, ref)])]
-                for h in (others[0], default):
-                    line.append(signed(*pool([by[x, h] for x in some])) if t == "mean" else signed(by[t, h]["mean"], sure(by[t, h])))
-                body.append(rows_of(line))
+    """One row per task, the two numbers of training rows side by side: scores, and our head minus the standard head, the default head (the better of its two learning
+    rates on average, plan 8.10) and the standard head whose last layer starts at the best constant prediction."""
+    body, sizes, res = [], (250, 1000), bootstrap.read(LAB, 0)
+    mean = lambda m, t, h: float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))                   # noqa: E731
+    parts = {}
+    for n in sizes:
+        ref, others = f"head_V3_n{n}", [f"head_{h}_n{n}" for h in ("A", "P", "P_hlr1e-3", "V3clsz")]
+        for r in compare(LAB, ref, others, a.reps):
+            parts.setdefault((r["model"], n), {})[r["task"], r["other"]] = r
+    for m in MODELS:
+        if any(len(parts.get((m, n), {})) < 4 * len(TASKS) for n in sizes):
+            continue
+        lines = {t: [TASKS.get(t, t)] for t in [*TASKS, "mean"]}
+        for n in sizes:
+            by, ref = parts[m, n], f"head_V3_n{n}"
+            default = max((f"head_P_n{n}", f"head_P_hlr1e-3_n{n}"), key=lambda h: np.mean([mean(m, t, h) for t in TASKS]))
+            heads = [f"head_A_n{n}", default, f"head_V3clsz_n{n}"]
+            for t, line in lines.items():
+                some = list(TASKS) if t == "mean" else [t]
+                line += scores([float(np.mean([mean(m, x, h) for x in some])) for h in [*heads, ref]])
+                line += [signed(*pool([by[x, h] for x in some])) if t == "mean" else signed(by[t, h]["mean"], sure(by[t, h])) for h in heads]
+        if body:
+            heading(body, MODELS[m], 15)
+        body += [rows_of(line) for line in lines.values()]
     if body:
-        table(os.path.join(a.out, "few.tex"), "@{}lrrrrr@{}", r"Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def.", body)
+        body.insert(-1, r"\midrule")
+        table(os.path.join(a.out, "few.tex"), "@{}lrrrrrrrrrrrrrr@{}", r" & \multicolumn{7}{c}{250 training rows} & \multicolumn{7}{c}{1{,}000 training rows} \\" + "\n"
+              + r"\cmidrule(lr){2-8}\cmidrule(l){9-15}" + "\n" + "Task" + r" & Std. & Def. & Const. & Ours & $\Delta$ Std. & $\Delta$ Def. & $\Delta$ Const." * 2, body)
 
 
 def main():
