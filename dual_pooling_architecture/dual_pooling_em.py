@@ -166,11 +166,19 @@ def mean_pool(h: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
     return (h.float() * w).sum(1) / w.sum(1).clamp(min=1)
 
 
-def soft_match(h: torch.Tensor, m_other: torch.Tensor, t: float):
-    """g_i = sum_j softmax_j(cos(h_i, h_j) / t) h_j over the other segment (B, n, H), and the best cosine (B, n)."""
-    u = F.normalize(h, dim=-1)
-    s = (u @ u.transpose(1, 2)).masked_fill(~m_other[:, None, :], -1e4)
-    return (torch.softmax(s / t, -1) * m_other[:, None, :]) @ h, s.amax(-1)
+def match_both(x: torch.Tensor, y: torch.Tensor, mx: torch.Tensor, my: torch.Tensor, t: float):
+    """The soft match of every token in the other segment, for the tokens x (B, n, H) of one segment and y (B, m, H) of the other:
+    g_i = sum_j softmax_j(cos(x_i, y_j) / t) y_j (B, n, H), and the same for y (B, m, H)."""
+    s = F.normalize(x, dim=-1) @ F.normalize(y, dim=-1).transpose(1, 2)
+    to = lambda s, m: torch.softmax(s.masked_fill(~m[:, None], -1e4) / t, -1) * m[:, None]                 # noqa: E731
+    return to(s, my) @ y, to(s.transpose(1, 2), mx) @ x
+
+
+def take(m: torch.Tensor):
+    """The positions of the tokens in mask m (B, n), moved to the left: indices (B, k) and their mask, k the longest segment of the batch."""
+    k = max(int(m.sum(1).max()), 1)
+    idx = m.int().argsort(dim=1, descending=True, stable=True)[:, :k]
+    return idx, m.gather(1, idx)
 
 
 def segment_masks(input_ids: torch.Tensor, attention_mask: torch.Tensor, special_ids: torch.Tensor, sep_id: int):
@@ -212,19 +220,22 @@ class EMDualPoolingHead(nn.Module):
         self.register_buffer("sd", torch.ones(D))
 
     def streams(self, hidden, ma, mb):
-        """c and [(X, mask)] in the order of self.dims, in fp32."""
+        """c and [(X, mask)] in the order of self.dims, in fp32. For a pair, X holds the tokens of its segment only."""
         h = (hidden[-1] if self.needs_layers else hidden).float()
         at = lambda d: h if d == 1.0 else hidden[round(d * (len(hidden) - 1))].float()             # noqa: E731
-        out = [(at(d), m) for d in self.tok for m in ((ma, mb) if self.pair else (ma,))]
-        for x in map(at, self.rel):
-            for m, o in ((ma, mb), (mb, ma)):
-                g, _ = soft_match(x, o, self.t)
+        if not self.pair:
+            return h[:, 0], [(at(d), ma) for d in self.tok]
+        (ia, ma), (ib, mb) = take(ma), take(mb)
+        cut = lambda x: [x.gather(1, i[..., None].expand(-1, -1, x.shape[-1])) for i in (ia, ib)]            # noqa: E731
+        out = [s for d in self.tok for s in zip(cut(at(d)), (ma, mb))]
+        for a, b in map(cut, map(at, self.rel)):
+            for x, g, m in zip((a, b), match_both(a, b, ma, mb, self.t), (ma, mb)):
                 out.append((torch.cat([(x - g).abs(), x * g], -1), m))
         return h[:, 0], out
 
     def features(self, hidden, ma, mb, attend: bool = True, return_alpha: bool = False, own=None):
-        """f before standardisation (B, D); with return_alpha also {stream: alpha (B, K, n)}. own: {stream: (e, ratio, g)} of
-        the batch's rows, to score the tokens of row i with the query fitted without row i, ratio_i q - e_i g_i."""
+        """f before standardisation (B, D); with return_alpha also {stream: alpha (B, K, n)}, for a pair over the tokens of its segment.
+        own: {stream: (e, ratio, g)} of the batch's rows, to score the tokens of row i with the query fitted without row i, ratio_i q - e_i g_i."""
         c, st = self.streams(hidden, ma, mb)
         means, alphas = [mean_pool(X, m) for X, m in st], {}
         f = ([c] if self.cls else []) + (means if self.means else [])

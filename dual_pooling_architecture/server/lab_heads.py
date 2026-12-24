@@ -12,9 +12,16 @@ import re
 import torch
 from torch import nn
 
-from dual_pooling_em import EM_VARIANTS, EMDualPoolingHead, mean_pool, ridge_loo, soft_match
+from dual_pooling_em import EM_VARIANTS, EMDualPoolingHead, mean_pool, ridge_loo
 from dual_pooling_em import standardise as _standardise
 from dual_pooling_head import VARIANTS, DualPoolingHead
+
+
+def soft_match(h, m_other, t):
+    """g_i = sum_j softmax_j(cos(h_i, h_j) / t) h_j over the other segment (B, n, H), and the best cosine (B, n)."""
+    u = nn.functional.normalize(h, dim=-1)
+    s = (u @ u.transpose(1, 2)).masked_fill(~m_other[:, None, :], -1e4)
+    return (torch.softmax(s / t, -1) * m_other[:, None, :]) @ h, s.amax(-1)
 
 
 class Old(nn.Module):
