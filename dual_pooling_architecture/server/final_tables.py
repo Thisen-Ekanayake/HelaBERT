@@ -7,7 +7,8 @@
 One row per encoder and task: mean +/- std over the runs of every head in --show and of --ref, the paired difference ref - base with
 its 95% t-interval, and Holm-adjusted p-values (paired t over the runs; paired bootstrap over the test rows, bootstrap.py) over the
 rows of the table. Then, for --base and for every other head: the difference per row, and its mean over all rows, and without STS, with a
-paired t over the run indices and a bootstrap over the test rows that all encoders share (ablation_plan.md 8.5). For the ablations:
+paired t over the run indices and a bootstrap over the test rows that all encoders share (ablation_plan.md 8.5); if the rows have
+different numbers of runs, also a test over every run (8.22). For the ablations:
 --show head_V3cls head_V3mean ... --models helabert_small_new. --tex also writes the first table as LaTeX."""
 import argparse
 import math
@@ -87,7 +88,8 @@ def main():
             if rs and min(r["runs"] for r in rs) > 1:
                 x = bootstrap.pooled(rs)
                 print(f"Pooled, {label} ({len(rs)}): {x['mean']:+.2f}; over {x['runs']} run indices {x['t_mean']:+.2f} [{x['t_lo']:+.2f}, "
-                      f"{x['t_hi']:+.2f}], p (t) {bootstrap.fmt_p(x['p_t'])}; test rows [{x['b_lo']:+.2f}, {x['b_hi']:+.2f}], p (boot) "
+                      f"{x['t_hi']:+.2f}], p (t) {bootstrap.fmt_p(x['p_t'])}"
+                      + (f"; every run [{x['a_lo']:+.2f}, {x['a_hi']:+.2f}], p {bootstrap.fmt_p(x['p_all'])}" if x["p_all"] != x["p_t"] else "") + f"; test rows [{x['b_lo']:+.2f}, {x['b_hi']:+.2f}], p (boot) "
                       f"{bootstrap.fmt_p(x['p_b'])}")
     print()
     pooled(a.base)

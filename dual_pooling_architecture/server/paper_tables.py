@@ -10,7 +10,7 @@ paper.tex     the four tasks of the paper after one epoch and after all epochs
 few.tex       250 and 1,000 training rows
 encoders.tex  the main comparison on two other encoders (own trainer, another random start in every run)
 A star: p < 0.05 in all planned tests (ablation_plan.md, section 8): for a cell, paired t over the runs and bootstrap over the test rows, each after Holm over the
-table; for a mean, the same two tests of the mean (8.5); for the paper's tasks the corrected t (8.6). What has no runs yet is left out.
+table; for a mean, the same two tests of the mean (8.5) and, if the tasks have different numbers of runs, a third one over all of them (8.22); for the paper's tasks the corrected t (8.6). What has no runs yet is left out.
 A dagger: one of the runs behind this score collapsed (one class for every test text; 8.17)."""
 import argparse
 import json
@@ -56,9 +56,9 @@ def sure(r):
 
 
 def pool(rows):
-    """(mean, significant in both tests) over some rows of one comparison."""
+    """(mean, significant in all tests) over some rows of one comparison."""
     x = bootstrap.pooled(rows)
-    return x["mean"], max(x["p_t"], x["p_b"]) < .05
+    return x["mean"], max(x["p_t"], x["p_all"], x["p_b"]) < .05
 
 
 def compare(folders, ref, others, reps, first=0, models=MODELS):
@@ -157,12 +157,13 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
 
 def start_table(a):
     """How the head starts (rows) times what it reads: the same start for the [CLS] state alone and for all views of our head, and the difference. Small from the harness, base
-    from the lab, the first five runs; without the collapsed runs there (8.26), so every cell is over the runs in which neither of its two heads collapsed."""
+    from the lab; without the collapsed runs there (8.26), so every cell is over the runs in which neither of its two heads collapsed (of five, ten on STS)."""
     body = []
     for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", LAB)):
         if not os.path.isdir(folders[0]):
             continue
-        res = bootstrap.read(folders, 5)
+        first = 5 if folders is FOLDERS else 0
+        res = bootstrap.read(folders, first)
         for start, one, all_views in STARTS:
             if not all(h in res.get((m, t), {}) for t in TASKS for h in (one, all_views)):
                 continue
@@ -170,7 +171,7 @@ def start_table(a):
             both = {t: sorted(set(runs[t, one]) & set(runs[t, all_views])) for t in TASKS}
             if min(map(len, both.values())) < (5 if m == "helabert_small_new" else 3):
                 continue
-            by = {r["task"]: r for r in compare(folders, all_views, [one], a.reps, 5) if r["model"] == m}
+            by = {r["task"]: r for r in compare(folders, all_views, [one], a.reps, first) if r["model"] == m}
             heading(body, f"{MODELS[m]}, {start}", 6)
             for h, label in (one, r"\texttt{[CLS]}"), (all_views, "all views"):
                 v = [float(np.mean([runs[t, h][i] for i in both[t]])) for t in TASKS]

@@ -236,11 +236,19 @@ def compare(a):
 
 def pooled(rows):
     """The mean difference over several rows of compare() with a.shared, tested once (ablation_plan.md 8.5): a paired t over the run
-    indices all rows have, each run averaged over the rows, and a bootstrap over the test rows that the encoders share."""
+    indices all rows have, each run averaged over the rows, and a bootstrap over the test rows that the encoders share.
+    p_all: if the rows have different runs, a test that uses every run (8.22): the variance of the mean is the sum of s^2 / n over the
+    rows, with the degrees of freedom of Welch and Satterthwaite."""
     runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rows)))
     m, lo, hi, p_t = t_test([float(np.mean([r["d_runs"][i] for r in rows])) for i in runs])
     boot, obs = np.mean([r["d_boot"] for r in rows], axis=0), float(np.mean([r["mean"] for r in rows]))
-    return {"mean": obs, "cells": len(rows), "runs": len(runs), "t_mean": m, "t_lo": lo, "t_hi": hi, "p_t": p_t,
+    a_lo, a_hi, p_all = lo, hi, p_t
+    if any(set(r["d_runs"]) != set(runs) for r in rows):
+        d = [np.array(list(r["d_runs"].values())) for r in rows]
+        v = np.array([x.var(ddof=1) / len(x) for x in d])
+        se, df = math.sqrt(v.sum()) / len(d), v.sum() ** 2 / sum(u * u / (len(x) - 1) for u, x in zip(v, d))
+        a_lo, a_hi, p_all = (*(obs + k * stats.t.ppf(0.975, df) * se for k in (-1, 1)), 2 * stats.t.sf(abs(obs) / se, df))
+    return {"mean": obs, "a_lo": a_lo, "a_hi": a_hi, "p_all": p_all, "cells": len(rows), "runs": len(runs), "t_mean": m, "t_lo": lo, "t_hi": hi, "p_t": p_t,
             "b_lo": float(np.percentile(boot, 2.5)), "b_hi": float(np.percentile(boot, 97.5)), "p_b": boot_p(boot, obs)}
 
 

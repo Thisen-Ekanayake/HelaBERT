@@ -6,7 +6,7 @@
 
 One row per comparison and encoder: the paired difference ref - other in test score x100 on every task (** if p < 0.05 in both the paired t over the runs
 and the paired bootstrap over the test rows, Holm over all encoder x task cells of the comparison), then the mean over the tasks, with and without STS, with both
-p-values of the pooled test (8.5). Two heads are compared on the runs both have. The last row of a comparison pools all encoders."""
+p-values of the pooled test (8.5); two values under p (t): over the run indices that all tasks share / over every run (8.22). Two heads are compared on the runs both have. The last row of a comparison pools all encoders."""
 import argparse
 
 import bootstrap
@@ -48,7 +48,7 @@ def main():
         out = []
         for some in (rs, [r for r in rs if r["task"] != "sts"]):
             x = bootstrap.pooled(some) if some and min(r["runs"] for r in some) > 1 else None
-            out += [f"{x['mean']:+.2f}", p(x["p_t"]), p(x["p_b"])] if x else ["-"] * 3
+            out += [f"{x['mean']:+.2f}", p(x["p_t"]) + (f" / {p(x['p_all'])}" if x["p_all"] != x["p_t"] else ""), p(x["p_b"])] if x else ["-"] * 3
         return " | ".join(out)
 
     for number, text, heads in CLAIMS:
