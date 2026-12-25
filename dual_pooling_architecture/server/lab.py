@@ -491,6 +491,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     ap.add_argument("--retry", type=int, default=0, help="repeat a broken run with seed + 10,000, at most this many times (not with --paper)")
+    ap.add_argument("--known", nargs="*", default=[], help="other files whose runs count as done: only what they lack is run, and with --retry their broken runs are repeated")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
     runs = [r for part in a.runs.split(",") for r in
@@ -500,9 +501,10 @@ def main():
     R.check_framing(tok, path)
     encoder0 = AutoModel.from_pretrained(path, add_pooling_layer=False)
     done = {}
-    if os.path.isfile(a.out):
-        with open(a.out) as f:
-            done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")): {k: r.get(k) for k in ("dev", "last")} for r in map(json.loads, f)}
+    for name in [*a.known, *([a.out] if os.path.isfile(a.out) else [])]:
+        with open(name) as f:
+            done.update({tuple(r[k] for k in ("model", "task", "head", "run", "seed")): {k: r.get(k) for k in ("dev", "last")} for r in map(json.loads, f)
+                         if name == a.out or not a.test or "test" in r})
     if a.paper:
         for t in a.tasks.split(","):
             task, name = Task(t, tok, a.paper == "test"), paper_name(t, a)

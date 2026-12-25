@@ -73,4 +73,14 @@ with tempfile.TemporaryDirectory() as d:
     assert first + go(out, "--retry", "3") == wanted and sorted(map(str, recs)) == sorted(str(json.loads(x)) for x in open(out))
     out = os.path.join(d, "c.jsonl")                                                      # without --retry: one run each, no field "attempt"
     assert go(out) == [(t, h, i, 1000 + i) for t in ("sts", "old") for i in range(3) for h in ("A", "V3")] and '"attempt"' not in open(out).read()
+    old, out = out, os.path.join(d, "d.jsonl")                                            # older runs without repeats in another file: only the repeats are run
+    with open(old) as f:
+        rows = [json.loads(x) for x in f]
+    with open(old, "w") as f:
+        f.writelines(json.dumps({**r, "test": 0.5}) + "\n" for r in rows if (r["task"], r["head"]) != ("old", "V3"))
+    assert go(out, "--retry", "3", "--test", "--known", old) == [x for x in wanted if x[3] >= 10000 or (x[0], x[1]) == ("old", "V3")]
+    assert go(out, "--retry", "3", "--test", "--known", old) == []
+    with open(old, "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)                                  # without test scores they do not count for a run with --test
+    assert go(os.path.join(d, "e.jsonl"), "--retry", "3", "--test", "--known", old) == wanted
 print("OK: --retry repeats exactly the broken runs, also after a kill")
