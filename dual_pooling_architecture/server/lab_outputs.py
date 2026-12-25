@@ -46,7 +46,7 @@ def main():
     a = ap.parse_args()
     if os.path.isdir(a.out) and os.path.basename(os.path.normpath(a.out)).startswith("S"):
         shutil.rmtree(a.out)                                                      # only ever this script's own output
-    cells, gold, bars = defaultdict(dict), {}, {}
+    cells, gold, bars = defaultdict(dict), {}, defaultdict(dict)
     for r in (json.loads(x) for f in a.files for x in open(f)):
         few = re.fullmatch(r"(\w+)(?::(\d+)s\d+)?", r["task"])
         if few and few[1] in LOADERS and "test_out" in r:
@@ -59,7 +59,9 @@ def main():
         labels = labels or list(range(classes))                                   # NHP: the labels are the class numbers
         if task not in gold:
             train, _, gold[task] = LOADERS[task]()
-            gold[task], bars[task] = list(gold[task]), [bar(task, train, i) for i in range(10)]
+            gold[task] = list(gold[task])
+            for i in {i for (_, t, _), x in cells.items() if t == task for i in x}:
+                bars[task][i] = bar(task, train, i)
         folder, out = os.path.join(a.out, f"head_{head}", model, task), []
         for i, r in sorted(runs.items()):
             pred = [z[0] if kind == "reg" else labels[max(range(len(z)), key=z.__getitem__)] for z in r["test_out"]]
