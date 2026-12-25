@@ -748,7 +748,7 @@ On both encoders the head has to be solved or at least started well, and on XLM-
 \end{groupplot}
 \path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpnhpstart}} (group c4r1.north east);
 \end{tikzpicture}
-\caption{When do runs start to learn the pair task NHP? Share of the runs whose development score has left the level of a constant prediction for good, by training step (980 steps in all).}
+\caption{When do runs start to learn the pair task NHP? Share of the runs that learn it and whose development score has left the level of a constant prediction for three evaluations in a row, by training step (980 steps in all). One run of ours with XLM-R-base is above that level at step 50, falls back at step 100 and is above it again from step 150.}
 \label{fig:dp-nhp}
 \end{figure*}
 
