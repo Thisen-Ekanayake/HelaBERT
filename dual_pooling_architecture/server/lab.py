@@ -16,6 +16,9 @@ train/test split of all rows. The model after the last epoch is scored; nothing 
 recorded too, because the paper reports the best epoch and the best of its seeds by test score. --paper dry does the same inside
 the training file only, to try things out without touching a test row. --epochs N trains N epochs instead of those of Table 4.
 
+--retry N repeats a broken run (see broken()) on the same split with seed + 10,000, at most N times, like the harness does; every
+attempt is recorded (attempt 0, 1, ...), and the last one counts (ablation_plan.md 8.39).
+
 Usage: python lab.py --model eval/models/helabert_small_new --tasks sa,old --heads A,P --runs 0-4 --out v3/lab.jsonl
 Runs already in --out (same model, task, head, run, seed) are skipped, so a killed job can simply be started again.
 """
@@ -402,6 +405,15 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     return rec
 
 
+def broken(rec, task, run):
+    """A run that --retry repeats: best dev score below the bar of the harness (STS 0.4, elsewhere the best single class + 0.01) or, on STS, a last dev
+    score below 0.2 (the encoder collapsed). Written so that nan counts as broken."""
+    if task.reg:
+        return not (rec["dev"] >= 0.4 and rec["last"] >= 0.2)
+    y = task.y[task.split(run)[1]]
+    return not rec["dev"] >= max(f1_score(y, np.full_like(y, c), average="macro", zero_division=0) for c in np.unique(y)) + 0.01
+
+
 def paper_name(task, a):
     return f"{task}:paper" + (f"-e{a.epochs}" if a.epochs else "") + ("-dry" if a.paper == "dry" else "")
 
@@ -478,6 +490,7 @@ def main():
     ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
     ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
+    ap.add_argument("--retry", type=int, default=0, help="repeat a broken run with seed + 10,000, at most this many times (not with --paper)")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
     runs = [r for part in a.runs.split(",") for r in
@@ -486,10 +499,10 @@ def main():
     tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
     R.check_framing(tok, path)
     encoder0 = AutoModel.from_pretrained(path, add_pooling_layer=False)
-    done = set()
+    done = {}
     if os.path.isfile(a.out):
         with open(a.out) as f:
-            done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")) for r in map(json.loads, f)}
+            done = {tuple(r[k] for k in ("model", "task", "head", "run", "seed")): {k: r.get(k) for k in ("dev", "last")} for r in map(json.loads, f)}
     if a.paper:
         for t in a.tasks.split(","):
             task, name = Task(t, tok, a.paper == "test"), paper_name(t, a)
@@ -508,13 +521,18 @@ def main():
         a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "") + (f":lr{a.lr:g}" if a.lr not in (0, LR) else "")
         for run in runs:
             seed = a.seed + run * a.seed_by_run
-            for h in a.heads.split(","):
-                if (a.model_name, t, h + (f"+r{a.refit.replace(',', '')}" if a.refit else ""), run, seed) in done:
+            for h, attempt in ((h, k) for h in a.heads.split(",") for k in range(a.retry + 1)):
+                if attempt and not broken(rec, task, run):                       # noqa: F821 (rec: the attempt before this one)
                     continue
-                rec = train_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, seed, a)
+                key = (a.model_name, t, h + (f"+r{a.refit.replace(',', '')}" if a.refit else ""), run, seed + 10000 * attempt)
+                if key in done:
+                    rec = done[key]
+                    continue
+                rec = train_run(encoder0, encoder0.config.hidden_size, tok, task, h, run, key[-1], a)
+                rec.update({"attempt": attempt} if a.retry else {})
                 with open(a.out, "a") as f:                                  # one line per run, flushed at once
                     f.write(json.dumps(rec) + "\n")
-                print(f"{t} {h:12s} run {run} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"
+                print(f"{t} {h:12s} run {run}{f' attempt {attempt}' if attempt else ''} dev {100 * rec['dev']:.2f} @ {rec['step']}/{rec['steps']}"
                       + (f" start {100 * rec['curve'][0][1]:.2f}" if a.eval0 else "")
                       + "".join(f" refit after epoch {e}: {100 * b:.2f} -> {100 * c:.2f}" for e, b, c in rec.get("refit", []))
                       + "".join(f" {k} {100 * v['best']:.2f}" for k, v in rec.get("avg", {}).items())

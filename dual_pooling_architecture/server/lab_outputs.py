@@ -7,8 +7,9 @@
 
 Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. Names as in the harness: a head X@50 becomes X_hlr1e-3, runs on N training
 rows with a fixed number of steps (task sts:250s500) get the ending _n250. The outputs in the records have five decimals, so a test
-Spearman is computed again from them; it has to agree with the recorded one to 1e-4. Written again from scratch each time. The lab has no restart rule:
-the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted.
+Spearman is computed again from them; it has to agree with the recorded one to 1e-4. Written again from scratch each time. Without lab.py --retry the lab has no restart
+rule: the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted.
+With --retry a run has several attempts in the file: the last one is taken, with --first-attempts the first one.
 A constant prediction has Spearman 0 here, as in lab.py. In a failed run on STS the outputs may differ by less than their five decimals: there the recomputed score counts."""
 import argparse
 import json
@@ -43,16 +44,19 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--skip-failed", nargs="*", default=[], help="encoders whose failed runs are left out")
     ap.add_argument("--skip-collapsed", action="store_true", help="with --skip-failed: also the runs on STS whose last dev score is below 0.2")
+    ap.add_argument("--first-attempts", action="store_true", help="runs of lab.py --retry: the first attempt of every run instead of the last")
     a = ap.parse_args()
     if os.path.isdir(a.out) and os.path.basename(os.path.normpath(a.out)).startswith("S"):
         shutil.rmtree(a.out)                                                      # only ever this script's own output
     cells, gold, bars = defaultdict(dict), {}, defaultdict(dict)
     for r in (json.loads(x) for f in a.files for x in open(f)):
         few = re.fullmatch(r"(\w+)(?::(\d+)s\d+)?", r["task"])
-        if few and few[1] in LOADERS and "test_out" in r:
+        if few and few[1] in LOADERS and "test_out" in r and not (a.first_attempts and r.get("attempt")):
             head = r["head"].replace("@50", "_hlr1e-3") + (f"_n{few[2]}" if few[2] else "")
             old = cells[r["model"], few[1], head].setdefault(r["run"], r)
-            if old["test_out"] != r["test_out"]:
+            if old.get("attempt", 0) != r.get("attempt", 0):
+                cells[r["model"], few[1], head][r["run"]] = max(old, r, key=lambda x: x.get("attempt", 0))
+            elif old["test_out"] != r["test_out"]:
                 raise SystemExit(f"two different records of {r['model']} {r['task']} {head} run {r['run']}")
     for (model, task, head), runs in sorted(cells.items()):
         kind, labels, classes, _, metric = G.TASK_CFG[task]
@@ -75,14 +79,15 @@ def main():
             os.makedirs(os.path.join(folder, f"run{i}"), exist_ok=True)
             with open(os.path.join(folder, f"run{i}/test_predictions.json"), "w") as f:
                 json.dump({"pred": pred}, f)
-            out.append({"run": i, "split_seed": 777 * i, "seed": r["seed"], "attempt": 0, "dir": f"run{i}", "test": {metric: test},
+            out.append({"run": i, "split_seed": 777 * i, "seed": r["seed"], "attempt": r.get("attempt", 0), "dir": f"run{i}", "test": {metric: test},
                         "best_dev": {"step": r["step"], metric: r["dev"]}, "minutes": r["min"], "n_head_params": r["head_params"]})
         if not out:
             continue
         with open(os.path.join(folder, "results.json"), "w") as f:
             json.dump({"task": task, "model": model, "metric": metric, "runs": out}, f, indent=1)
         low = [x["run"] for x in out if not x["best_dev"][metric] >= bars[task][x["run"]]]
-        print(f"{model} {task} {head}: {len(out)} runs, test {100 * sum(x['test'][metric] for x in out) / max(len(out), 1):.2f}, failed runs {low or 'none'}")
+        again = [x["run"] for x in out if x["attempt"]]
+        print(f"{model} {task} {head}: {len(out)} runs, test {100 * sum(x['test'][metric] for x in out) / max(len(out), 1):.2f}, failed runs {low or 'none'}" + (f", repeated runs {again}" if again else ""))
 
 
 if __name__ == "__main__":
