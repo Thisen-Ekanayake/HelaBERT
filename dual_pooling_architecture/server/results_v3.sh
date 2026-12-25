@@ -59,10 +59,11 @@ if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in e
     done
 fi
 LO="nice python repo/dual_pooling_architecture/server/lab_outputs.py"
-if ls v3/base20*_nhp.jsonl > /dev/null 2>&1; then        # HelaBERT-base, 20 new runs, broken runs repeated (8.39, 8.42)
-    $LO v3/base20*_*.jsonl --out outputs/S20 > $O/base20_runs.log
-    run base20.md final_tables.py outputs/S20 --models helabert_base --show head_A head_P head_V1 head_V3clsz head_V3cls head_F+z head_V3zerob --reps "$R"
-    run base20_zero.md final_tables.py outputs/S20 --models helabert_base --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_F+z head_A head_P head_V1 head_V3cold --reps "$R"
+if ls v3/base20*_nhp.jsonl > /dev/null 2>&1; then        # own starts with the 20 new runs on base, broken runs repeated (8.39, 8.42, 8.43); small: the runs of 8.22, none of them broken
+    $LO v3/seeds_s[12].jsonl v3/seeds_c1.jsonl v3/base20*_*.jsonl --out outputs/SB > $O/own_runs.log
+    run own.md final_tables.py outputs/SB --models $HELA --show head_A head_P head_V1 head_V3clsz head_V3cls head_F+z head_V3zerob --reps "$R"
+    run own_zero.md final_tables.py outputs/SB --models $HELA --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_F+z head_A head_P head_V1 head_V3cold --reps "$R"
+    run own_claims.md claims.py outputs/SB --reps "$R"
 fi
 if ls v3/enc_*_main_long.jsonl > /dev/null 2>&1; then        # the other encoders, runs 0 to 4, broken runs repeated (8.40, 8.41); enc_lr_*: other learning rates, see tools/eval_encoders.py
     $LO $(ls v3/enc_*.jsonl | grep -v enc_lr_) v3/seeds_e[1-4].jsonl v3/seeds_e6.jsonl --out outputs/SE > $O/enc_runs.log

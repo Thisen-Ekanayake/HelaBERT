@@ -234,13 +234,35 @@ def compare(a):
     return rows
 
 
+def by_encoder(rows):
+    """The mean over the rows of encoders that share no runs (8.43): each run averaged over its encoder's rows, the variances of the encoders' means added, degrees of
+    freedom of Welch and Satterthwaite. Returns mean, 95% interval, p, and the runs of all encoders."""
+    parts = []
+    for m in sorted({r["model"] for r in rows}):
+        mine = [r["d_runs"] for r in rows if r["model"] == m]
+        shared = sorted(set.intersection(*map(set, mine)))
+        if len(shared) < 2:
+            return (float("nan"),) * 4 + ([],)
+        d = np.array([np.mean([x[i] for x in mine]) for i in shared])
+        parts.append((len(mine) / len(rows), d, [(m, i) for i in shared]))
+    mean = float(sum(w * d.mean() for w, d, _ in parts))
+    v = np.array([w * w * d.var(ddof=1) / len(d) for w, d, _ in parts])
+    if not v.sum() > 0:
+        return mean, mean, mean, 0.0 if mean else 1.0, sum((x for *_, x in parts), [])
+    se, df = math.sqrt(v.sum()), v.sum() ** 2 / sum(u * u / (len(d) - 1) for u, (_, d, _) in zip(v, parts))
+    return (mean, *(mean + k * stats.t.ppf(0.975, df) * se for k in (-1, 1)), float(2 * stats.t.sf(abs(mean) / se, df)), sum((x for *_, x in parts), []))
+
+
 def pooled(rows):
     """The mean difference over several rows of compare() with a.shared, tested once (ablation_plan.md 8.5): a paired t over the run
     indices all rows have, each run averaged over the rows, and a bootstrap over the test rows that the encoders share.
     p_all: if the rows have different runs, a test that uses every run (8.22): the variance of the mean is the sum of s^2 / n over the
     rows, with the degrees of freedom of Welch and Satterthwaite."""
     runs = sorted(set.intersection(*(set(r["d_runs"]) for r in rows)))
-    m, lo, hi, p_t = t_test([float(np.mean([r["d_runs"][i] for r in rows])) for i in runs])
+    if len(runs) < 2 and len({r["model"] for r in rows}) > 1:
+        m, lo, hi, p_t, runs = by_encoder(rows)
+    else:
+        m, lo, hi, p_t = t_test([float(np.mean([r["d_runs"][i] for r in rows])) for i in runs])
     boot, obs = np.mean([r["d_boot"] for r in rows], axis=0), float(np.mean([r["mean"] for r in rows]))
     a_lo, a_hi, p_all = lo, hi, p_t
     if any(set(r["d_runs"]) != set(runs) for r in rows):

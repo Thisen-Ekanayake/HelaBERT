@@ -32,7 +32,7 @@ PAPER = {"category": "News category", "source": "News source", "sentiment": "Sen
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
 LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24); S3: without the runs of the larger encoders that collapsed at any time
                                                         # (8.26, third view: where the views differ, the least favourable one for our head)
-BASE20, ENC = ["outputs/S20"], ["outputs/SE"]           # HelaBERT-base, 20 new runs (8.39, 8.42), and the other encoders (8.40, 8.41); there a broken run is replaced by its repeat
+OWN, ENC = ["outputs/SB"], ["outputs/SE"]               # own starts: HelaBERT-small (runs 0-9) with the 20 new runs on base (8.39, 8.42), and the other encoders (8.40, 8.41); a broken run is replaced by its repeat
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
 SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Published dual"), ("head_V3clsz", "Standard, best const."),
@@ -131,25 +131,17 @@ def merged(others, reps, first):
         parts = [r for r in parts[0] if count(parts[0], r) >= count(parts[1], r)] + [r for r in parts[1] if count(parts[1], r) > count(parts[0], r)]
     else:
         parts = parts[0]
-    return holm_again(parts)
-
-
-def holm_again(rows):
-    """Holm's correction over all rows of a comparison, for rows from more than one folder."""
-    for h in {r["other"] for r in rows}:
-        some = [r for r in rows if r["other"] == h]
+    for h in others:
+        some = [r for r in parts if r["other"] == h]
         for key in ("p_t", "p_b"):
             for r, p in zip(some, bootstrap.holm([r[key] for r in some])):
                 r[key + "_holm"] = p
-    return rows
+    return parts
 
 
 def own_starts(others, reps):
-    """Another random start in every run: small from the lab's runs, base from the 20 new ones as soon as they are there."""
-    if not os.path.isdir(BASE20[0]):
-        return compare(LAB, "head_V3", others, reps)
-    small, base = ({m: MODELS[m]} for m in MODELS)
-    return holm_again(compare(LAB, "head_V3", others, reps, models=small) + compare(BASE20, "head_V3", others, reps, models=base))
+    """Another random start in every run; before the 20 new runs on base are there, the older ones."""
+    return compare(OWN if os.path.isdir(OWN[0]) else LAB, "head_V3", others, reps)
 
 
 def difference_table(a, name, variants, first, sign, lab_only=False):
@@ -184,7 +176,7 @@ def start_table(a):
     from the lab: the 20 runs of 8.39 and 8.42. Before they are there, the older ones without the collapsed runs (8.26), every cell over the runs in which neither of its
     two heads collapsed (of five, ten on STS)."""
     body = []
-    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", BASE20 if os.path.isdir(BASE20[0]) else LAB)):
+    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", OWN if os.path.isdir(OWN[0]) else LAB)):
         if not os.path.isdir(folders[0]):
             continue
         first = 5 if folders is FOLDERS else 0
