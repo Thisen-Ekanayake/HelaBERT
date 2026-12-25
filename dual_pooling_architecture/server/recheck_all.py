@@ -150,7 +150,7 @@ def harness():
 
 
 def lab():
-    seen, steps, gold, worst, collapsed, tries = {}, defaultdict(set), {}, 0.0, Counter(), defaultdict(dict)
+    seen, steps, gold, worst, collapsed, tries, older = {}, defaultdict(set), {}, 0.0, Counter(), defaultdict(dict), {}
     for path in sorted(glob.glob(os.path.join(RESULTS, "v3/lab/*.jsonl"))):
         file = os.path.basename(path)
         for n, r in enumerate(map(json.loads, open(path)), 1):
@@ -206,19 +206,29 @@ def lab():
                 bad(where, "seed is not 1000 + run")
             if "attempt" in r:
                 tries[file, r["model"], r["task"], r["head"]].setdefault(r["run"], {})[r["attempt"]] = r
+            elif file.startswith("seeds"):
+                older[r["model"], r["task"], r["head"], r["run"]] = r
     kept = defaultdict(dict)
+
+    def is_broken(r, task):
+        task = task.split(":")[0]
+        return not (r["dev"] >= bar(task, r["run"], 0.4 if task == "sts" else "const+0.01") and (task != "sts" or r["last"] >= 0.2))
     for (file, model, task, head), runs in tries.items():
-        kept[file, model, task][head] = sorted(runs)
+        kept[file, model, task][head] = set(runs)
         for i, t in runs.items():
-            broken = [not (t[k]["dev"] >= bar(task, i, 0.4 if task == "sts" else "const+0.01") and (task != "sts" or t[k]["last"] >= 0.2)) for k in sorted(t)]
+            if 0 not in t and (model, task, head, i) in older:                    # lab.py --known: the first attempt is in an older file
+                t[0], count["repeats of runs from an older file"] = older[model, task, head, i], count["repeats of runs from an older file"] + 1
+            broken = [is_broken(t[k], task) for k in sorted(t)]
             count["runs with the repeat rule"] += 1
             count["... of them repeated"] += len(t) > 1
             count["... of them broken in the last attempt too"] += broken[-1]
             if sorted(t) != list(range(len(t))) or not all(broken[:-1]) or broken[-1] and len(t) != 4:
                 bad(file, model, task, head, "run", i, "attempts", sorted(t), "broken:", broken)
     for k, v in kept.items():
-        if len({tuple(x) for x in v.values()}) != 1:
-            bad(*k, "heads with different runs:", {h: len(x) for h, x in v.items()})
+        for h, x in v.items():                                                    # a run that is missing here has to be in an older file, and fine
+            lost = [i for i in sorted(set.union(*v.values()) - x) if (*k[1:], h, i) not in older or is_broken(older[(*k[1:], h, i)], k[2])]
+            if lost:
+                bad(*k, h, "lacks the runs", lost)
     for k, v in steps.items():
         if len(v) != 1:
             bad(*k, "heads were trained for different numbers of steps", v)
