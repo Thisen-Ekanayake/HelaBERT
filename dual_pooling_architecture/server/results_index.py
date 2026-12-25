@@ -48,14 +48,14 @@ LAB = [
         ("seeds_s1, seeds_s2", "HelaBERT-small, ten runs"), ("seeds_b1, seeds_b1b, seeds_b2", "HelaBERT-base, five runs, on STS ten (`b1b`: runs 5 to 9)"),
         ("seeds_c1", "the well-started standard head on small"), ("seeds_z1", "the two well-started heads on base")]),
     ("Is it the pooling on HelaBERT-base, too? Twenty new runs per task (test)", "8.39", "document 6.1 and 6.3, paper Tables `dp-seeds` and `dp-start`", [
-        ("base20_*", "v3 and the heads with an equally good start"), ("base20b_*", "standard, default and published head on the same runs")]),
+        ("base20_*", "v3 and the heads with an equally good start"), ("base20b_*", "standard, default and published head on the same runs"), ("base20c_*", "v3's architecture with a random start on the same runs (plan 8.42)")]),
     ("Parts of the head on HelaBERT-base (test)", "8.24", "document 6.3, paper Table `dp-parts`", [
         ("seeds_c2, seeds_c3", "mean views only; standard and default head with 50 times the rate"), ("seeds_c4, seeds_c5", "[CLS] alone, one view, random attention, random start"),
         ("seeds_c6", "no token comparisons (pairs only)"), ("seeds_c7", "queries that have seen the label; trained along")]),
     ("Other encoders (test)", "8.24, 8.38, 8.40", "document 6.6, paper Table `dp-encoders`", [
         ("seeds_e1, seeds_e3", "SinBERT-small"), ("seeds_e2, seeds_e4", "XLM-R-base"), ("seeds_e5, seeds_e6", "XLM-R-base on NHP: ten more runs, and the well-started standard head"),
         ("enc_sbs_main_*", "SinBERT-small: published and well-started standard head"), ("enc_sbl_main_*", "SinBERT-large: the main heads"), ("enc_mc4_main_*", "Sinhala-RoBERTa (mC4): the main heads"),
-        ("enc_sbs_parts_*, enc_sbl_parts_*, enc_mc4_parts_*", "the parts of the head on these encoders"), ("enc_lr_*", "SinBERT-small at 5e-5 and 1e-4")]),
+        ("enc_sbs_parts_*, enc_sbl_parts_*, enc_mc4_parts_*", "the parts of the head on these encoders"), ("enc_xlm_main_*", "XLM-R-base: the heads that were missing, and repeats of the runs of `seeds_e2`, `e4`, `e6` that broke (plan 8.41)"), ("enc_xlm_parts_*", "XLM-R-base: parts of the head"), ("enc_lr_*", "SinBERT-small at 5e-5 and 1e-4")]),
     ("Few training rows, HelaBERT-small (test)", "8.10, 8.24", "document 6.4, paper Table `dp-few`", [("seeds_few_1, seeds_few_2", "250 and 1,000 rows, 500 steps")]),
     ("Every head at its own best learning rate, and longer training, HelaBERT-small (test)", "8.13, 8.15, 8.18", "document 6.5", [
         ("lr_sts_*, lr_ap_*, lr_v3_*, lr_v1_*", "2e-5, 5e-5 and 1e-4: standard and default head, v3, published head"), ("len_*", "STS with 1,000, 2,000 and 4,000 steps at 5e-5 and 1e-4")]),
@@ -88,7 +88,7 @@ OTHER = [
     ("dual_pooling/v3/tables", "Tables of v3, written by `server/results_v3.sh` from the raw files (test scores; `.tex`: the same for LaTeX)", [
         ("main.*, claims.md", "primary comparison; all planned claims with both tests"), ("heads.*", "v3 against seven other heads"), ("ablations.*, zero.md, zero_arch.md, zero_std.md", "the parts of v3; heads that start at zero or at the best constant"),
         ("seeds.*, seeds_claims.md, seeds_zero.md, seeds_encoders.*, seeds_runs.log", "own starts: all runs (view 1 of plan 8.26)"), ("seeds_ok*.md, seeds_ok_runs.log", "own starts without failed runs (view 2)"),
-        ("seeds_end_*", "own starts without failed and collapsed runs (view 3, used in the text)"), ("base20*", "the twenty new runs on base (plan 8.39)"), ("enc_*", "the other encoders (plan 8.40)"),
+        ("seeds_end_*", "own starts without failed and collapsed runs (view 3, used in the text)"), ("own*", "own starts with the twenty new runs on base (plan 8.39, 8.42, 8.43)"), ("enc_*", "the other encoders (plan 8.40, 8.41)"),
         ("encoders.*, other_encoders.md", "v2.1 and the older heads on the other encoders"), ("lc_*", "250 and 1,000 training rows"), ("lr.md, published*.md, length_sts.md, sts_length.tex", "learning rates, the published head, longer training"),
         ("paper_tasks*", "the paper's four tasks, all epochs and one epoch"), ("paper_parts_*, paper_solved_*, paper_zero_*", "the same: parts and starts (`e0` all epochs, `e1` one epoch)"), ("curves_*", "score after every epoch"),
         ("which_start.*", "solve the head or train it? (implied penalty)"), ("learnt.tex, nhp_start.*", "what the encoder learns; when runs on NHP start to learn"), ("movement.md, stability.md, runs.md", "movement of the head; broken runs; restarts and times"),
@@ -100,7 +100,7 @@ OTHER = [
         ("candidates_*", "trained heads with a good start against the solved one (plan 8.21; document 5)"), ("well_started*.jsonl, long_small.jsonl", "a good start for the other heads (plan 8.25, 8.28)"),
         ("collapse_*, stability_831/*", "how and how often the encoder collapses on STS (plan 8.29 to 8.33, 8.35; document 6.8)"), ("start_830/*", "a start between solved and constant (plan 8.30)"), ("groups_834/*", "solving with whole articles left out, SA (plan 8.34)"),
         ("implied_penalty/*", "cost of the implied penalty per encoder (plan 8.35)"), ("again_836/*", "solving once more after training (plan 8.36)"), ("learn_837/*", "what the encoder learns on OLD, NHP and SA (plan 8.37)"),
-        ("start_838/*", "solved heads on the untouched encoders (plan 8.38)"), ("checks_dbf205d/*", "outputs of the GPU tests for this version of the code")]),
+        ("start_838/*", "solved heads on the untouched encoders (plan 8.38)"), ("encoder_checks/*", "are the public Sinhala encoders trained? masked words, tokenizers, weights (plan 8.40)"), ("checks_dbf205d/*", "outputs of the GPU tests for this version of the code")]),
     ("dual_pooling/v3", "Cost", [("cost.md, cost_runs.jsonl", "parameters, operations and time of the heads; time of complete runs (document 6.7)"), ("cost_before_dbf205d.md", "the same before the code was made faster")]),
     ("dual_pooling/v3/paper", "The paper section (its result is `dual_pooling_architecture/dual_pooling_v3.tex`)", [
         ("method.tex, results_draft.tex", "**the text: edit here**"), ("build.sh, fill_tex.py, m.tex", "build it"), ("section.tex, dual_pooling_v3.pdf", "the built section and a preview"), ("tables/*.tex", "the tables and figures it takes in")]),
@@ -111,7 +111,7 @@ TOOLS = [("overview.py", "the table of section 0 of the document (every setting 
          ("rep_table.py, both_table.py, base_mean.py, base_sts.py, pairs.py, raw_p.py", "tables with own starts (document 6.1, 6.3)"), ("enc_rows.py, enc_table.py, encoder_table.py", "other encoders (6.6)"), ("few_table.py", "few rows (6.4)"),
          ("auto_table.py", "the version that chooses its start (6.3)"), ("nhp_start.py, learnt_table.py", "figure and table of what the encoder learns"), ("cluster_check.py", "rows that share a text (6.9)"),
          ("eval_*.py", "one per plan section: the planned analysis, written before the runs"), ("broken_by_score.py, stuck.py, when.py, family.py, hidden_collapse.py", "broken runs on STS (6.8)"),
-         ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("eval_base20.py, eval_encoders.py", "the new runs on base and on the other encoders (plan 8.39, 8.40)"),
+         ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, eval_encoders.py", "the new runs on base and on the other encoders (plan 8.39, 8.40)"),
          ("abl_ci.py, base_means.py, d11.py, intercept_report.py, progress.py, report_*.py, start_report.py", "short reports used during the work"), ("run_doc_example.py, same_as_old.py, fast/*", "checks of the code"),
          ("backup.sh, srv, srvbg, srsync, waitmore, wlog, after_lane.sh, known_hosts", "work with the server")]
 SKIP = ("index.md",)
