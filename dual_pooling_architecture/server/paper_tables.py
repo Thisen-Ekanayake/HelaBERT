@@ -98,10 +98,9 @@ def main_table(a, name="main.tex", models=MODELS, folders=FOLDERS, every=None):
             continue
         heading(body, models[m], 6)
 
-        def mean(t, h, heads=("head_A", "head_P", "head_V3")):
-            """Over the runs that all three heads have (in the lab's folder collapsed runs are missing)."""
-            v = {x: runs_by_index(res[m, t][x][0]) for x in heads}                                          # noqa: B023
-            return float(np.mean([v[h][i] for i in set.intersection(*map(set, v.values()))]))
+        def mean(t, h):
+            """Over the runs of this head; in the lab's folder failed runs are missing, and a difference is over the runs that both heads have."""
+            return float(np.mean(list(runs_by_index(res[m, t][h][0]).values())))                              # noqa: B023
         for t in have:
             body.append(rows_of([TASKS[t], *scores([mean(t, h) for h in ("head_A", "head_P", "head_V3")]),
                                  *(signed(by[m, t, h]["mean"], sure(by[m, t, h])) for h in ("head_A", "head_P"))]))

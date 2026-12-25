@@ -1,14 +1,14 @@
 #!/bin/bash
 # Every table of dual pooling v3 (ablation_plan.md, section 8), written from the result files into results_v3/.
-#   bash results_v3.sh [RESAMPLES]        on the server, in its main folder; unfinished comparisons are left out or show fewer runs
+#   [JOBS=6] bash results_v3.sh [RESAMPLES]        on the server, in its main folder; unfinished comparisons are left out or show fewer runs
 cd "$(dirname "$0")" || exit 1
 source env.sh
 R=${1:-10000}; O=results_v3; mkdir -p $O
 ALL="outputs/M outputs/V3 outputs/T1 outputs/T2 outputs/T3"
 HELA="helabert_small_new helabert_base"; OTHER="sinbert_small xlm_roberta_base sinbert_large"
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1      # the server is shared: at most six jobs at a time, one thread each
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1      # the server is shared: at most six jobs at a time unless it is idle, one thread each
 run() {         # run FILE SCRIPT ARGS...: a table appears when it is complete; an .err file stays only if it failed
-    while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n; done
+    while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-6}" ]; do wait -n; done
     { nice python "${@:2}" > "$O/$1.part" 2> "$O/$1.err" && mv "$O/$1.part" "$O/$1" && rm "$O/$1.err"; } &
 }
 run main.md final_tables.py $ALL --models $HELA --show head_A head_P --reps "$R" --tex $O/main.tex
