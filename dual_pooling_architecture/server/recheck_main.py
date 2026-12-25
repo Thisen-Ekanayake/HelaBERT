@@ -5,7 +5,8 @@ test files, with sklearn and scipy, and the tests written anew. Uses neither the
         in the main folder of the lab server or of the repository; default: the folder M, the primary comparison (CPU, a few seconds)
 
 For REF minus every other head, over all tasks and without STS:
-  over the runs     every run averaged over the cells (encoder x task) that all have it, paired t and Wilcoxon
+  over the runs     every run averaged over the cells (encoder x task) that all have it, paired t and Wilcoxon; two encoders that share no runs: every run averaged
+                    over the tasks of its encoder, then Welch's t of one encoder's differences against the other's with the sign changed
   every run         if the cells have different runs: the mean of the cell means, variance = sum of s^2 / n over the cells, Welch-Satterthwaite degrees of freedom
   over the rows     the test rows of every task drawn again (the same for all encoders, heads and runs), scores computed on the drawn rows; 95% by percentiles, p by shifting"""
 import argparse
@@ -102,10 +103,17 @@ def main():
             d = {c: np.array([scores[(*c, a.ref)][i] - scores[(*c, head)][i] for i in both[c]]) for c in cells}
             mean = float(np.mean([x.mean() for x in d.values()]))
             runs = sorted(set.intersection(*map(set, both.values())))
-            v = np.array([np.mean([d[c][both[c].index(i)] for c in cells]) for i in runs])
-            half = stats.t.ppf(0.975, len(v) - 1) * v.std(ddof=1) / np.sqrt(len(v))
-            text = f"over {len(runs)} runs {v.mean():+.2f} [{v.mean() - half:+.2f}, {v.mean() + half:+.2f}], paired t p {stats.ttest_1samp(v, 0)[1]:.2g}, Wilcoxon p {stats.wilcoxon(v)[1]:.4f}, ahead in {(v > 0).sum()}"
-            if any(len(x) != len(runs) for x in d.values()):
+            if len(runs) < 2:
+                assert len(a.models) == 2, "encoders without shared runs: only for two of them"
+                x, y = (np.array([np.mean([d[m, t][both[m, t].index(i)] for t in tasks]) for i in sorted(set.intersection(*(set(both[m, t]) for t in tasks)))]) for m in a.models)
+                w = stats.ttest_ind(x, -y, equal_var=False)
+                lo, hi = w.confidence_interval()
+                text = f"over {len(x)} and {len(y)} runs {(x.mean() + y.mean()) / 2:+.2f} [{lo / 2:+.2f}, {hi / 2:+.2f}], Welch p {w.pvalue:.2g}, ahead in {(x > 0).sum()} and {(y > 0).sum()}"
+            else:
+                v = np.array([np.mean([d[c][both[c].index(i)] for c in cells]) for i in runs])
+                half = stats.t.ppf(0.975, len(v) - 1) * v.std(ddof=1) / np.sqrt(len(v))
+                text = f"over {len(runs)} runs {v.mean():+.2f} [{v.mean() - half:+.2f}, {v.mean() + half:+.2f}], paired t p {stats.ttest_1samp(v, 0)[1]:.2g}, Wilcoxon p {stats.wilcoxon(v)[1]:.4f}, ahead in {(v > 0).sum()}"
+            if len(runs) > 1 and any(len(x) != len(runs) for x in d.values()):
                 u = np.array([x.var(ddof=1) / len(x) for x in d.values()])
                 df = u.sum() ** 2 / sum(w ** 2 / (len(x) - 1) for w, x in zip(u, d.values()))
                 se = np.sqrt(u.sum()) / len(cells)
