@@ -8,7 +8,10 @@ heads.tex     the other heads: v3 minus each of them, mean over the tasks
 parts.tex     ablations: what is lost when a part of v3 is taken out
 paper.tex     the four tasks of the paper after one epoch and after all epochs
 few.tex       250 and 1,000 training rows
-encoders.tex  the main comparison on two other encoders (own trainer, another random start in every run)
+seeds.tex     another random start in every run: v3 minus each head; HelaBERT-base from the 20 runs of plan 8.39
+start.tex     how the head starts x what it reads, with the same runs
+encoders.tex  six heads on the other encoders (plan 8.40, 8.41; broken runs repeated), with the number of runs that broke at the first attempt
+encoder_parts.tex  the parts of v3 there
 A star: p < 0.05 in all planned tests (ablation_plan.md, section 8): for a cell, paired t over the runs and bootstrap over the test rows, each after Holm over the
 table; for a mean, the same two tests of the mean (8.5) and, if the tasks have different numbers of runs, a third one over all of them (8.22); for the paper's tasks the corrected t (8.6). What has no runs yet is left out.
 A dagger: one of the runs behind this score collapsed (one class for every test text; 8.17)."""
@@ -23,16 +26,18 @@ import bootstrap
 from summarize import runs_by_index
 
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
-OTHERS = {"sinbert_small": "SinBERT-small", "xlm_roberta_base": "XLM-R-base"}
+OTHERS = {"sinbert_small": "SinBERT-small", "sinbert_large": "SinBERT-large", "si_roberta_mc4": "Sinhala-RoBERTa", "xlm_roberta_base": "XLM-R-base"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
 LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24); S3: without the runs of the larger encoders that collapsed at any time
                                                         # (8.26, third view: where the views differ, the least favourable one for our head)
+BASE20, ENC = ["outputs/S20"], ["outputs/SE"]           # HelaBERT-base, 20 new runs (8.39, 8.42), and the other encoders (8.40, 8.41); there a broken run is replaced by its repeat
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
 SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Published dual"), ("head_V3clsz", "Standard, best const."),
          ("head_F+z", "Earlier dual, best const."), ("head_V3zerob", "Ours, best const.")]
+ENC_HEADS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Published dual"), ("head_V3clsz", "Standard, best const."), ("head_V3zerob", "Ours, best const."), ("head_V3", "Ours")]
 STARTS = [("random start", "head_A", "head_V3cold"), ("best constant", "head_V3clsz", "head_V3zerob"), ("solved", "head_V3cls", "head_V3")]
 PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"), ("head_V3rand", "random queries"),
          ("head_V3norel", "no token relations (pairs)"),
@@ -126,12 +131,25 @@ def merged(others, reps, first):
         parts = [r for r in parts[0] if count(parts[0], r) >= count(parts[1], r)] + [r for r in parts[1] if count(parts[1], r) > count(parts[0], r)]
     else:
         parts = parts[0]
-    for h in others:
-        some = [r for r in parts if r["other"] == h]
+    return holm_again(parts)
+
+
+def holm_again(rows):
+    """Holm's correction over all rows of a comparison, for rows from more than one folder."""
+    for h in {r["other"] for r in rows}:
+        some = [r for r in rows if r["other"] == h]
         for key in ("p_t", "p_b"):
             for r, p in zip(some, bootstrap.holm([r[key] for r in some])):
                 r[key + "_holm"] = p
-    return parts
+    return rows
+
+
+def own_starts(others, reps):
+    """Another random start in every run: small from the lab's runs, base from the 20 new ones as soon as they are there."""
+    if not os.path.isdir(BASE20[0]):
+        return compare(LAB, "head_V3", others, reps)
+    small, base = ({m: MODELS[m]} for m in MODELS)
+    return holm_again(compare(LAB, "head_V3", others, reps, models=small) + compare(BASE20, "head_V3", others, reps, models=base))
 
 
 def difference_table(a, name, variants, first, sign, lab_only=False):
@@ -139,7 +157,7 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
     others, body = [h for h, _ in variants], []
     if lab_only and not os.path.isdir(LAB[0]):
         return
-    rows = compare(LAB, "head_V3", others, a.reps, first) if lab_only else merged(others, a.reps, first)
+    rows = own_starts(others, a.reps) if lab_only else merged(others, a.reps, first)
     models = [m for m in MODELS if any(r["model"] == m for r in rows)]
     for h, label in variants:
         line = [label]
@@ -163,9 +181,10 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
 
 def start_table(a):
     """How the head starts (rows) times what it reads: the same start for the [CLS] state alone and for all views of our head, and the difference. Small from the harness, base
-    from the lab; without the collapsed runs there (8.26), so every cell is over the runs in which neither of its two heads collapsed (of five, ten on STS)."""
+    from the lab: the 20 runs of 8.39 and 8.42. Before they are there, the older ones without the collapsed runs (8.26), every cell over the runs in which neither of its
+    two heads collapsed (of five, ten on STS)."""
     body = []
-    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", LAB)):
+    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", BASE20 if os.path.isdir(BASE20[0]) else LAB)):
         if not os.path.isdir(folders[0]):
             continue
         first = 5 if folders is FOLDERS else 0
@@ -185,6 +204,44 @@ def start_table(a):
             body.append(rows_of(["difference", *(signed(by[t]["mean"], sure(by[t])) for t in TASKS), signed(*pool(list(by.values())))]))
     if body:
         table(os.path.join(a.out, "start.tex"), "@{}lrrrrr@{}", "Head reads & " + " & ".join(TASKS.values()) + " & mean", body)
+
+
+def encoder_table(a):
+    """The other encoders, one row per head: its scores, the lead of our head over it, and how many of its 20 runs broke at the first attempt (the scores are those of the repeats)."""
+    rows, res, body = compare(ENC, "head_V3", [h for h, _ in ENC_HEADS[:-1]], a.reps, models=OTHERS), bootstrap.read(ENC, 0), []
+    by = {(r["model"], r["other"], r["task"]): r for r in rows}
+    for m, name in OTHERS.items():
+        runs = {h: [res[m, t][h][0]["runs"] for t in TASKS if h in res.get((m, t), {})] for h, _ in ENC_HEADS}
+        have = [(h, label) for h, label in ENC_HEADS if len(runs[h]) == len(TASKS) and all(len(x) == 5 for x in runs[h])]
+        if "head_V3" not in dict(have):
+            continue
+        heading(body, name, 8)
+        table_ = []
+        for h, _ in have:
+            v = [float(np.mean(list(runs_by_index(res[m, t][h][0]).values()))) for t in TASKS]
+            table_.append([*v, float(np.mean(v))])
+        columns = list(zip(*(scores(c) for c in zip(*table_))))
+        for (h, label), cells in zip(have, columns):
+            lead = "" if h == "head_V3" else signed(*pool([by[m, h, t] for t in TASKS]))
+            body.append(rows_of([label, *cells, lead, str(sum(bool(x.get("attempt")) for part in runs[h] for x in part))]))
+    if body:
+        table(os.path.join(a.out, "encoders.tex"), "@{}lrrrrrrr@{}", " & ".join(["Head", *TASKS.values(), "mean", r"$\Delta$ Ours", "failed"]), body)
+
+
+def encoder_parts(a):
+    """The parts of our head on the other encoders: variant minus our head, mean over the tasks (three for the variant without token relations)."""
+    rows, body = compare(ENC, "head_V3", [h for h, _ in PARTS], a.reps, models=OTHERS), []
+    models = [m for m in OTHERS if len({r["other"] for r in rows if r["model"] == m}) > 1]
+    for h, label in PARTS if models else []:
+        line, full = [label], {"sa", "nhp", "sts"} if h == "head_V3norel" else set(TASKS)
+        for m in models:
+            have = {r["task"]: r for r in rows if r["model"] == m and r["other"] == h}
+            v, s = pool(list(have.values())) if set(have) == full else (None, None)
+            line.append("--" if v is None else signed(-v, s))
+        if set(line[1:]) != {"--"}:
+            body.append(rows_of(line))
+    if body:
+        table(os.path.join(a.out, "encoder_parts.tex"), "@{}l" + "r" * len(models) + "@{}", " & ".join(["", *(OTHERS[m] for m in models)]), body)
 
 
 def paper_table(a):
@@ -274,7 +331,11 @@ def main():
     start_table(a)
     paper_table(a)
     few_table(a)
-    main_table(a, "encoders.tex", OTHERS, LAB, LAB_ALL)
+    if os.path.isdir(ENC[0]):
+        encoder_table(a)
+        encoder_parts(a)
+    else:
+        main_table(a, "encoders.tex", OTHERS, LAB, LAB_ALL)
 
 
 if __name__ == "__main__":

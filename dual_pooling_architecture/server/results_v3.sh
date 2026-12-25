@@ -58,6 +58,18 @@ if ls v3/seeds_*.jsonl > /dev/null 2>&1; then        # another random start in e
         run lc_zero_$n.md final_tables.py outputs/S --models $HELA --ref head_V3zerob_n$n --base head_V3clsz_n$n --show head_V3clsz_n$n head_A_n$n head_P_n$n --reps "$R"
     done
 fi
+LO="nice python repo/dual_pooling_architecture/server/lab_outputs.py"
+if ls v3/base20*_nhp.jsonl > /dev/null 2>&1; then        # HelaBERT-base, 20 new runs, broken runs repeated (8.39, 8.42)
+    $LO v3/base20*_*.jsonl --out outputs/S20 > $O/base20_runs.log
+    run base20.md final_tables.py outputs/S20 --models helabert_base --show head_A head_P head_V1 head_V3clsz head_V3cls head_F+z head_V3zerob --reps "$R"
+    run base20_zero.md final_tables.py outputs/S20 --models helabert_base --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_F+z head_A head_P head_V1 head_V3cold --reps "$R"
+fi
+if ls v3/enc_*_main_long.jsonl > /dev/null 2>&1; then        # the other encoders, runs 0 to 4, broken runs repeated (8.40, 8.41); enc_lr_*: other learning rates, see tools/eval_encoders.py
+    $LO $(ls v3/enc_*.jsonl | grep -v enc_lr_) v3/seeds_e[1-4].jsonl v3/seeds_e6.jsonl --out outputs/SE > $O/enc_runs.log
+    run enc_main.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base --show head_A head_P head_V1 head_V3clsz head_V3zerob --reps "$R"
+    run enc_zero.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_A head_P head_V1 --reps "$R"
+    run enc_parts.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base --base head_V3cls --show head_V3cls head_V3mean head_V3att head_V3rand head_V3norel head_V3seen head_V3train head_V3cold --reps "$R"
+fi
 [ -d outputs/S2 ] && CUDA_VISIBLE_DEVICES="" run which_start.md repo/dual_pooling_architecture/server/which_start.py --glue outputs/S2 --harness outputs/M outputs/V3 --paper v3/paper_*.jsonl --tex $O/which_start.tex        # solved or trained from the best constant (8.27)
 run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex        # STS trained for longer (8.15)
 for m in $HELA; do
