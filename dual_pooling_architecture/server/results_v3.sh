@@ -66,7 +66,7 @@ if ls v3/base20*_nhp.jsonl > /dev/null 2>&1; then        # own starts with the 2
     run own_claims.md claims.py outputs/SB --reps "$R"
 fi
 if ls v3/enc_*_main_long.jsonl > /dev/null 2>&1; then        # the other encoders, runs 0 to 4, broken runs repeated (8.40, 8.41); enc_lr_*: other learning rates, see tools/eval_encoders.py
-    $LO $(ls v3/enc_*.jsonl | grep -v enc_lr_) v3/seeds_e[1-4].jsonl v3/seeds_e6.jsonl --out outputs/SE > $O/enc_runs.log
+    $LO v3/enc_*_main_*.jsonl v3/enc_*_parts_*.jsonl v3/seeds_e[1-4].jsonl v3/seeds_e6.jsonl --out outputs/SE > $O/enc_runs.log
     run enc_main.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base --show head_A head_P head_V1 head_V3clsz head_V3zerob --reps "$R"
     run enc_zero.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_A head_P head_V1 --reps "$R"
     run enc_parts.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base --base head_V3cls --show head_V3cls head_V3mean head_V3att head_V3rand head_V3norel head_V3seen head_V3train head_V3cold --reps "$R"
