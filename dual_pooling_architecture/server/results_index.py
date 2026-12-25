@@ -16,7 +16,7 @@ from fnmatch import fnmatch
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../results")
 SHORT = {"helabert_small_new": "small", "helabert_base": "base", "sinbert_small": "SinBERT-small", "sinbert_large": "SinBERT-large", "xlm_roberta_base": "XLM-R",
-         "si_roberta_mc4": "Sinhala-RoBERTa (mC4)"}
+         "si_roberta_mc4": "Sinhala-RoBERTa (mC4)", "infoxlm_large": "info-XLM-Large"}
 TASKS = ["sa", "old", "nhp", "sts", "category", "source", "style", "sentiment"]
 
 # ------------------------------------------------------------------------------------------------ heads

@@ -19,7 +19,7 @@ import bootstrap
 from summarize import runs_by_index
 
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base", "sinbert_small": "SinBERT-small",
-          "sinbert_large": "SinBERT-large", "si_roberta_mc4": "Sinhala-RoBERTa", "xlm_roberta_base": "XLM-R-base"}
+          "sinbert_large": "SinBERT-large", "si_roberta_mc4": "Sinhala-RoBERTa", "xlm_roberta_base": "XLM-R-base", "infoxlm_large": "info-XLM-Large"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 NAMES = {"head_A": "standard", "head_P": "HF default", "head_B": "[CLS]-MLP", "head_F": "dual v2.1", "head_V1": "dual, published", "head_V3": "v3",
          "head_V3cls": "standard + closed-form start", "head_V3cold": "v3, random start", "head_V3mean": "v3, mean views only",

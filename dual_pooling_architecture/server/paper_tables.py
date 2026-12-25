@@ -26,7 +26,8 @@ import bootstrap
 from summarize import runs_by_index
 
 MODELS = {"helabert_small_new": "HelaBERT-small", "helabert_base": "HelaBERT-base"}
-OTHERS = {"sinbert_small": "SinBERT-small", "sinbert_large": "SinBERT-large", "si_roberta_mc4": "Sinhala-RoBERTa", "xlm_roberta_base": "XLM-R-base"}
+OTHERS = {"sinbert_small": "SinBERT-small", "sinbert_large": "SinBERT-large", "si_roberta_mc4": "Sinhala-RoBERTa", "xlm_roberta_base": "XLM-R-base",
+          "infoxlm_large": "info-XLM-Large"}
 TASKS = {"sa": "SA", "old": "OLD", "nhp": "NHP", "sts": "STS"}
 PAPER = {"category": "News category", "source": "News source", "sentiment": "Sentiment", "style": "Writing style"}
 FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]

@@ -312,7 +312,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         if best is None or v > best:
             best, best_step = v, step
             if a.test or mix:
-                best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
+                best_state = {k: t.detach().to("cpu", copy=True) if getattr(a, "best_on_cpu", False) else t.detach().clone() for k, t in net.state_dict().items()}
         if avg and step and (epoch_end or a.avg == "all"):
             avg.evaluate(step, lambda: task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4)))
         net.train()
@@ -491,6 +491,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     ap.add_argument("--retry", type=int, default=0, help="repeat a broken run with seed + 10,000, at most this many times (not with --paper)")
+    ap.add_argument("--best-on-cpu", action="store_true", help="keep the best weights in main memory, for large encoders; the scores are the same")
     ap.add_argument("--known", nargs="*", default=[], help="other files whose runs count as done: only what they lack is run, and with --retry their broken runs are repeated")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))

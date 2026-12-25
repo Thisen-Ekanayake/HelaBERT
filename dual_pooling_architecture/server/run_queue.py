@@ -209,6 +209,7 @@ def lab_need(words):
     if model == "helabert_small_new":
         return 2700 if long else 2300 if v3 else 1600
     fixed, need = {"xlm_roberta_base": (6100, 13500 if long else 9600),       # 250,000 word pieces
+                   "infoxlm_large": (9200, 28800),                            # 560 million weights, with --best-on-cpu; needs --budget 2048 or less
                    "sinbert_small": (2100, 5600 if long else 3900)}.get(model, (2700, (12100 if v3 else 8500) if long else 6200))
     budget = int(value("--budget")) if "--budget" in words else 8192          # padded tokens per group; evaluation takes four times as many
     return need if budget >= 8192 else round(fixed + (need - fixed) * budget / 8192) + 800
