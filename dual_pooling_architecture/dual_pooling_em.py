@@ -46,7 +46,8 @@ import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 from torch import nn
 
-from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_special_ids, content_mask
+from dual_pooling_head import DualPoolingOutput, _load_encoder, _tokenizer_special_ids, content_mask, marks_second_text
+from dual_pooling_head import token_types as types_of
 
 EM_CONFIG, EM_WEIGHTS = "dual_pooling_em.json", "dual_pooling_em.safetensors"
 LAYERS = {"emb": 0.0, "last": 1.0}                                          # depth in the encoder; 0.5 is its middle layer
@@ -375,12 +376,14 @@ class EMDualPoolingHead(nn.Module):
 
 class EMDualPoolingClassifier(nn.Module):
     """A Hugging Face encoder plus EMDualPoolingHead. Cross-entropy loss, or MSE when num_labels == 1. Call fit_start()
-    with the train rows before fine-tuning. Same interface as DualPoolingClassifier (dual_pooling_head.py)."""
+    with the train rows before fine-tuning. Same interface as DualPoolingClassifier (dual_pooling_head.py).
+    token_types: the encoder expects type 1 for the second text (BERT, ELECTRA). A call without token_type_ids then gets them from the
+    ids, so that the head is solved on the same states that it sees in training."""
 
     def __init__(self, encoder: nn.Module, num_labels: int, pair: bool, special_token_ids: Iterable[int],
-                 cls_token_id: int, sep_token_id: int, **head_kwargs):
+                 cls_token_id: int, sep_token_id: int, token_types: bool = False, **head_kwargs):
         super().__init__()
-        self.encoder, self.num_labels, self.pair = encoder, num_labels, bool(pair)
+        self.encoder, self.num_labels, self.pair, self.token_types = encoder, num_labels, bool(pair), bool(token_types)
         self.cls_token_id, self.sep_token_id = int(cls_token_id), int(sep_token_id)
         self.register_buffer("special_ids", torch.tensor(sorted({int(i) for i in special_token_ids}), dtype=torch.long),
                              persistent=False)
@@ -400,20 +403,21 @@ class EMDualPoolingClassifier(nn.Module):
             if head_kwargs or num_labels not in (None, cfg["num_labels"]) or pair not in (None, cfg["pair"]):
                 raise ValueError(f"{path} holds a trained head; its settings come from {EM_CONFIG}")
             model = cls(_load_encoder(path), cfg["num_labels"], cfg["pair"], cfg["special_token_ids"],
-                        cfg["cls_token_id"], cfg["sep_token_id"], **cfg["head_kwargs"])
+                        cfg["cls_token_id"], cfg["sep_token_id"], cfg.get("token_types", False), **cfg["head_kwargs"])
             model.head.load_state_dict(load_file(os.path.join(path, EM_WEIGHTS)))
             return model
         if num_labels is None or pair is None or tokenizer is None:
             raise ValueError("a new head needs num_labels, pair and the tokenizer")
-        return cls(_load_encoder(path), num_labels, pair, _tokenizer_special_ids(tokenizer), tokenizer.cls_token_id,
-                   tokenizer.sep_token_id, **head_kwargs)
+        encoder = _load_encoder(path)
+        return cls(encoder, num_labels, pair, _tokenizer_special_ids(tokenizer), tokenizer.cls_token_id,
+                   tokenizer.sep_token_id, marks_second_text(encoder, tokenizer), **head_kwargs)
 
     def save_pretrained(self, path: str, **kwargs):
         """The encoder (config.json and weights) and the head (its settings as JSON, its weights as safetensors)."""
         os.makedirs(path, exist_ok=True)
         self.encoder.save_pretrained(path, **kwargs)
         cfg = {"num_labels": self.num_labels, "pair": self.pair, "special_token_ids": self.special_ids.tolist(),
-               "cls_token_id": self.cls_token_id, "sep_token_id": self.sep_token_id,
+               "cls_token_id": self.cls_token_id, "sep_token_id": self.sep_token_id, "token_types": self.token_types,
                "head_kwargs": {k: list(v) if isinstance(v, tuple) else v for k, v in self.head_kwargs.items()}}
         with open(os.path.join(path, EM_CONFIG), "w") as f:
             json.dump(cfg, f, indent=1)
@@ -425,6 +429,8 @@ class EMDualPoolingClassifier(nn.Module):
         if not (input_ids[:, 0] == self.cls_token_id).all():
             raise ValueError(f"position 0 is not the [CLS]/<s> id ({self.cls_token_id}): the tokenizer added no [CLS]/<s>, "
                              "or the batch is padded on the left")
+        if self.token_types and extra.get("token_type_ids") is None:
+            extra["token_type_ids"] = types_of(input_ids, attention_mask, self.sep_token_id)
         o = self.encoder(input_ids=input_ids, attention_mask=attention_mask,
                          output_hidden_states=self.head.needs_layers, **extra)
         return (o.hidden_states if self.head.needs_layers else o.last_hidden_state,

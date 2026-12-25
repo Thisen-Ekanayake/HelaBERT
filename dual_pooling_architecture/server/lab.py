@@ -42,12 +42,12 @@ import torch.nn.functional as F  # noqa: E402
 from scipy.stats import spearmanr  # noqa: E402
 from sklearn.metrics import f1_score  # noqa: E402
 from sklearn.model_selection import train_test_split  # noqa: E402
-from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup  # noqa: E402
+from transformers import AutoTokenizer, get_linear_schedule_with_warmup  # noqa: E402
 from transformers.utils import logging as hf_logging  # noqa: E402
 
 import run_sinhala_glue as R  # noqa: E402
 import dual_pooling_em  # noqa: E402
-from dual_pooling_head import special_token_ids  # noqa: E402
+from dual_pooling_head import _load_encoder, special_token_ids, with_token_types  # noqa: E402
 from lab_heads import HEADS, START_MOD, build_head  # noqa: E402
 from mixing import MIX_WEIGHTS, calibrated_loss, interpolate  # noqa: E402
 
@@ -499,7 +499,7 @@ def main():
     path = os.path.join(ROOT, a.model)
     tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
     R.check_framing(tok, path)
-    encoder0 = AutoModel.from_pretrained(path, add_pooling_layer=False)
+    encoder0 = with_token_types(_load_encoder(path), tok)
     done = {}
     for name in [*a.known, *([a.out] if os.path.isfile(a.out) else [])]:
         with open(name) as f:

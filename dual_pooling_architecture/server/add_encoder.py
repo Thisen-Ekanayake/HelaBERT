@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Turns a downloaded encoder (config.json; tokenizer.json, or vocab.json and merges.txt; model.safetensors, pytorch_model.bin or flax_model.msgpack) into a folder that
-eval/run_sinhala_glue.py and lab.py can read.
+"""Turns a downloaded encoder (config.json; tokenizer.json, or vocab.txt, or vocab.json and merges.txt; model.safetensors, pytorch_model.bin or flax_model.msgpack) into a
+folder that eval/run_sinhala_glue.py and lab.py can read. BERT, RoBERTa and ELECTRA (the discriminator).
 
     python -I add_encoder.py SRC DST [--msgpack FOLDER]        (FOLDER: where the package msgpack is, if it is not installed; only needed for flax weights)
 
@@ -17,9 +17,12 @@ import sys
 import numpy as np
 import torch
 from safetensors.torch import load_file, save_file
-from tokenizers import ByteLevelBPETokenizer, Tokenizer
+from tokenizers import BertWordPieceTokenizer, ByteLevelBPETokenizer, Tokenizer
 from tokenizers.processors import TemplateProcessing
-from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
+from transformers import AutoConfig, AutoTokenizer, PreTrainedTokenizerFast
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from dual_pooling_head import _load_encoder, marks_second_text  # noqa: E402
 
 
 def flax_weights(path):
@@ -68,27 +71,36 @@ def main():
         weights = load_file(os.path.join(a.src, "model.safetensors"))
     print(f"{len(weights)} tensors, {sum(w.numel() for w in weights.values()):,} numbers, all finite: {all(bool(torch.isfinite(w).all()) for w in weights.values())}")
 
-    names = {"bos_token": "<s>", "eos_token": "</s>", "cls_token": "<s>", "sep_token": "</s>", "pad_token": "<pad>", "mask_token": "<mask>", "unk_token": "<unk>"}
-    if os.path.isfile(os.path.join(a.src, "tokenizer.json")):
-        core = Tokenizer.from_file(os.path.join(a.src, "tokenizer.json"))
+    here, about = lambda name: os.path.join(a.src, name), {}                                                  # noqa: E731
+    if os.path.isfile(here("tokenizer_config.json")):
+        with open(here("tokenizer_config.json")) as f:
+            about = json.load(f)
+    if config["model_type"] in ("bert", "electra"):
+        names = {"cls_token": "[CLS]", "sep_token": "[SEP]", "pad_token": "[PAD]", "mask_token": "[MASK]", "unk_token": "[UNK]"}
+    else:
+        names = {"bos_token": "<s>", "eos_token": "</s>", "cls_token": "<s>", "sep_token": "</s>", "pad_token": "<pad>", "mask_token": "<mask>", "unk_token": "<unk>"}
+    names.update({k: v["content"] if isinstance(v, dict) else v for k, v in about.items() if k in names and v})
+    if os.path.isfile(here("tokenizer.json")):
+        core = Tokenizer.from_file(here("tokenizer.json"))
+    elif os.path.isfile(here("vocab.txt")):                                  # word pieces of BERT and ELECTRA, with the defaults of their tokenizer classes
+        core = BertWordPieceTokenizer(here("vocab.txt"), lowercase=about.get("do_lower_case", True), strip_accents=about.get("strip_accents"),
+                                      handle_chinese_chars=about.get("tokenize_chinese_chars", True), **{k: names[k] for k in names if k != "mask_token"})._tokenizer
     else:                                                                    # RoBERTa's byte pieces
-        core = ByteLevelBPETokenizer(os.path.join(a.src, "vocab.json"), os.path.join(a.src, "merges.txt"))._tokenizer
+        core = ByteLevelBPETokenizer(here("vocab.json"), here("merges.txt"))._tokenizer
     core.no_truncation(), core.no_padding()
-    if os.path.isfile(os.path.join(a.src, "tokenizer_config.json")):
-        with open(os.path.join(a.src, "tokenizer_config.json")) as f:
-            names.update({k: v["content"] if isinstance(v, dict) else v for k, v in json.load(f).items() if k in names})
     if any(core.token_to_id(t) is None for t in names.values()):
         raise SystemExit(f"special tokens that the tokenizer does not know: {[t for t in names.values() if core.token_to_id(t) is None]}")
     cls, sep = names["cls_token"], names["sep_token"]
     around = core.encode("a", "b").tokens
     if not (around[0] == cls and around[-1] == sep and around.count(sep) > 1):
         two = [sep, sep] if config["model_type"] == "roberta" else [sep]
-        core.post_processor = TemplateProcessing(single=[cls, "$A", sep], pair=[cls, "$A", *two, "$B", sep], special_tokens=[(t, core.token_to_id(t)) for t in (cls, sep)])
+        second = 0 if config["model_type"] == "roberta" else 1                                                # token type of the second text
+        core.post_processor = TemplateProcessing(single=[cls, "$A", sep], pair=[cls, "$A", *two, f"$B:{second}", f"{sep}:{second}"], special_tokens=[(t, core.token_to_id(t)) for t in (cls, sep)])
         print("the tokenizer did not add its special tokens; now:", cls, "a", *two, "b", sep)
-    PreTrainedTokenizerFast(tokenizer_object=core, model_max_length=512, model_input_names=["input_ids", "attention_mask"] + ["token_type_ids"] * (config.get("type_vocab_size", 1) > 1),
-                            **names).save_pretrained(a.dst)
+    inputs = about.get("model_input_names") or ["input_ids", "attention_mask"] + ["token_type_ids"] * (config.get("type_vocab_size", 1) > 1)
+    PreTrainedTokenizerFast(tokenizer_object=core, model_max_length=512, model_input_names=inputs, **names).save_pretrained(a.dst)
 
-    model, info = AutoModel.from_pretrained(a.dst, add_pooling_layer=False, output_loading_info=True)
+    model, info = _load_encoder(a.dst, output_loading_info=True)
     if info["missing_keys"] or info["mismatched_keys"]:
         raise SystemExit(f"weights that are not in the file: {info['missing_keys'][:5]} {info['mismatched_keys'][:5]}")
     print("in the file but not part of the encoder:", sorted(info["unexpected_keys"]))
@@ -98,7 +110,7 @@ def main():
         raise SystemExit("a loaded weight differs from the file")
     tok, c = AutoTokenizer.from_pretrained(a.dst), AutoConfig.from_pretrained(a.dst)
     x = tok("මෙය පරීක්ෂණයකි.", "දෙවන වැකිය")
-    print(type(tok).__name__, "| pair:", tok.convert_ids_to_tokens(x["input_ids"]), "| keys:", list(x), "| layers", c.num_hidden_layers, "width", c.hidden_size, "words", c.vocab_size, "=", len(tok))
+    print(type(model).__name__, type(tok).__name__, "| pair:", tok.convert_ids_to_tokens(x["input_ids"]), "| marks the second text:", marks_second_text(model, tok), "| keys:", list(x), "| layers", c.num_hidden_layers, "width", c.hidden_size, "words", c.vocab_size, "=", len(tok))
 
 
 if __name__ == "__main__":

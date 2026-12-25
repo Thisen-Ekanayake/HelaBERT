@@ -196,11 +196,35 @@ class DualPoolingOutput(SequenceClassifierOutput):
     pool_weights: Optional[torch.FloatTensor] = None                             # alpha, only on request
 
 
-def _load_encoder(path: str) -> nn.Module:
+def _load_encoder(path: str, **kwargs):
     try:
-        return AutoModel.from_pretrained(path, add_pooling_layer=False)          # the pooler is never used
-    except TypeError:
-        return AutoModel.from_pretrained(path)
+        return AutoModel.from_pretrained(path, add_pooling_layer=False, **kwargs)          # the pooler is never used
+    except TypeError:                                                            # ELECTRA and others have none
+        return AutoModel.from_pretrained(path, **kwargs)
+
+
+def marks_second_text(encoder: nn.Module, tokenizer) -> bool:
+    """True for encoders with segment embeddings that their tokenizer uses (BERT, ELECTRA): the second text of a pair has token type 1."""
+    return getattr(encoder.config, "type_vocab_size", 1) > 1 and "token_type_ids" in tokenizer("a", "b")
+
+
+def token_types(input_ids: torch.Tensor, attention_mask: torch.Tensor, sep_token_id: int) -> torch.Tensor:
+    """The token types that the tokenizers of BERT and ELECTRA give, from the ids alone: 1 after the first [SEP] up to the second, else 0."""
+    sep = (input_ids == sep_token_id).int()
+    return ((torch.cumsum(sep, 1) - sep == 1) & attention_mask.to(torch.bool)).long()
+
+
+def with_token_types(encoder: nn.Module, tokenizer) -> nn.Module:
+    """For code that calls the encoder with ids and mask only: if the tokenizer marks the second text, the encoder computes the marks itself."""
+    if marks_second_text(encoder, tokenizer):
+        sep = tokenizer.sep_token_id
+
+        def add(module, args, kwargs):
+            if kwargs.get("token_type_ids") is None:
+                kwargs = dict(kwargs, token_type_ids=token_types(kwargs["input_ids"], kwargs["attention_mask"], sep))
+            return args, kwargs
+        encoder.register_forward_pre_hook(add, with_kwargs=True)
+    return encoder
 
 
 class DualPoolingClassifier(nn.Module):

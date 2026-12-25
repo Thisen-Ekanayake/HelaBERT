@@ -44,7 +44,7 @@ def run_once(encoder0, H, tok, task, head, run, seed, a):
 
 lab.Task, lab.train_run = Task, run_once
 lab.AutoTokenizer = SimpleNamespace(from_pretrained=lambda *a, **k: None)
-lab.AutoModel = SimpleNamespace(from_pretrained=lambda *a, **k: SimpleNamespace(config=SimpleNamespace(hidden_size=8)))
+lab._load_encoder, lab.with_token_types = lambda path: SimpleNamespace(config=SimpleNamespace(hidden_size=8)), lambda encoder, tok: encoder
 lab.R.check_framing = lambda *a: None
 
 

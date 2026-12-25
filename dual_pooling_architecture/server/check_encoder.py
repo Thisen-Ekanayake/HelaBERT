@@ -6,6 +6,8 @@
 (1) The tokenizer on the training texts of the four tasks: pieces per word, share of unknown pieces, texts with more than 512 pieces, share of the Sinhala vowel signs it keeps.
 (2) Masked words: 15% of the pieces of N training texts (up to 128 pieces) are replaced by the mask; how often is the right piece the first guess, how often among the first five,
     and the loss, next to always guessing by frequency. A model that was never trained is at the level of the frequencies or below.
+    ELECTRA is not trained to fill in masks: there 15% of the pieces are replaced by others (drawn by frequency), and the question is how well its output tells them from the
+    original ones (AUC: 50% without training).
 (3) Token types: length of the two segment embeddings (0.55 is what an untouched random start of width 768 has)."""
 import os
 import sys
@@ -14,7 +16,7 @@ import unicodedata
 
 import numpy as np
 import torch
-from transformers import AutoConfig, AutoModelForMaskedLM, AutoTokenizer, logging
+from transformers import AutoConfig, AutoModelForMaskedLM, AutoModelForPreTraining, AutoTokenizer, logging
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "../../eval")]
@@ -39,8 +41,9 @@ probe = "මම පාසල් යනවා. ඔහු ගෙදර සිට�
 print("example:", tok.convert_ids_to_tokens(tok(probe)["input_ids"])[:24])
 
 config = AutoConfig.from_pretrained(path, trust_remote_code=True)
-model, info = AutoModelForMaskedLM.from_pretrained(path, trust_remote_code=True, output_loading_info=True)
-print("masked-word model: missing", info["missing_keys"], "unexpected", len(info["unexpected_keys"]))
+electra = config.model_type == "electra"
+model, info = (AutoModelForPreTraining if electra else AutoModelForMaskedLM).from_pretrained(path, trust_remote_code=True, output_loading_info=True)
+print("detector of replaced words: missing" if electra else "masked-word model: missing", info["missing_keys"], "unexpected", len(info["unexpected_keys"]))
 dev = "cuda" if torch.cuda.is_available() and "--cpu" not in sys.argv else "cpu"
 model = model.to(dev).eval()
 rng = np.random.RandomState(0)
@@ -48,8 +51,30 @@ pool = [t for k in ("sa", "nhp", "old") for t in texts[k]]
 chosen = [pool[i] for i in rng.permutation(len(pool))[:n]]
 freq = np.bincount(np.concatenate([np.array(x) for x in tok(pool[::3], add_special_tokens=False)["input_ids"]]), minlength=config.vocab_size) + 0.1
 logp = np.log(freq / freq.sum())
+
+
+def replaced():
+    """ELECTRA: area under the curve for telling replaced pieces from original ones."""
+    from sklearn.metrics import roc_auc_score
+    rng, out, truth = np.random.RandomState(1), [], []
+    for i in range(0, n, 16):
+        enc = tok(chosen[i:i + 16], truncation=True, max_length=128, padding=True, return_tensors="np")
+        x, mask = enc["input_ids"], enc["attention_mask"]
+        free = (mask == 1) & ~np.isin(x, tok.all_special_ids)
+        other = rng.choice(len(freq), size=x.shape, p=freq / freq.sum())
+        new = np.where((rng.rand(*x.shape) < 0.15) & free, other, x)
+        with torch.no_grad():
+            z = model(input_ids=torch.tensor(new, device=dev), attention_mask=torch.tensor(mask, device=dev)).logits.float().cpu().numpy()
+        out.append(z[free])
+        truth.append((new != x)[free])
+    out, truth = np.concatenate(out), np.concatenate(truth)
+    print(f"replaced words: AUC {100 * roc_auc_score(truth, out):.1f}% (50%: not trained); {truth.sum()} of {len(truth)} pieces replaced")
+
+
+if electra:
+    replaced()
 top5, hit1, hit5, loss, base1, base5, base_loss, total = np.argsort(-freq)[:5], 0, 0, 0.0, 0, 0, 0.0, 0
-for special in (True, False):
+for special in () if electra else (True, False):
     hit1 = hit5 = base1 = base5 = total = 0
     loss = base_loss = 0.0
     rng = np.random.RandomState(1)
