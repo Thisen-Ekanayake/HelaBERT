@@ -1,0 +1,783 @@
+% Paper section on the dual pooling head of dual_pooling_em.py (v3), method and results. It replaces dual_pooling.tex (v2.1).
+% Derivations and checks: dual_pooling_v3.md, tests/. Built by results/dual_pooling/v3/paper/build.sh from method.tex, results_draft.tex and the generated tables;
+% every number in the text is compared with the raw records by results/dual_pooling/v3/tools/check_draft.py. References: dual_pooling_v3.bib.
+% Needs amsmath, amssymb, natbib, booktabs, tikz (arrows.meta, positioning, calc, fit, backgrounds) and pgfplots (groupplots).
+\section{Dual Pooling Classification Head}
+\label{sec:coattn}
+
+The standard head (Section~\ref{sec:cls-head}) classifies from the final \texttt{[CLS]} state alone, which masked language
+modelling never trains directly. A \textbf{dual pooling} head adds two summaries of the content tokens with different inductive
+biases: a uniform mean and a selective attention pooling. We first show why adding such views to a head is not enough, and
+then derive a head and an initialisation that make them count.
+
+\subsection{Why Pooled Views Are Not Read}
+\label{subsec:dp-diagnosis}
+
+\paragraph{The head does not learn; the encoder does.}
+With Adam, one entry of a weight matrix changes by at most about the step size $\eta_t$ in step $t$ \citep{kingma-ba-2015-adam},
+so by about $\frac{1}{2}\eta T$ in a run of $T$ steps with linear warm-up and decay. At the usual peak rate $\eta = 2\cdot10^{-5}$
+this is $0.005$ for $T = 500$, against random starting values of size $1/\sqrt{3D}$ for $D$ input features ($0.029$ for $D = 384$).
+Table~\ref{tab:dp-movement} shows the effect: after five epochs, the classifiers of all heads, and the attention keys of the dual
+pooling head, still have a cosine similarity above $0.998$ with their random start. The encoder adapts its states to these
+random directions, much as image models can be trained under a fixed random classifier \citep{hoffer-etal-2018-fix}.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Head: matrix & SA & OLD & NHP & STS \\
+\midrule
+Standard: classifier & 1.7 & 1.3 & 0.4 & 0.4 \\
+Default: dense & 10.9 & 10.4 & 2.4 & 0.7 \\
+Default: classifier & 12.4 & 10.0 & 2.5 & 0.7 \\
+Published dual: attention & 5.4 & 5.9 & 11.0 & 0.7 \\
+Published dual: classifier & 3.8 & 3.1 & 1.2 & 1.0 \\
+\midrule
+$10^3 \sum_t \eta_t$ & 8.7 & 9.3 & 9.8 & 5.0 \\
+\bottomrule
+\end{tabular}
+\caption{A trained head is its random start: one minus the cosine similarity between a head matrix before and after five epochs of
+fine-tuning HelaBERT-small, in units of $10^{-4}$ (the largest value where a head has several such matrices). Last row: the sum of the learning rates,
+about the largest possible change of an entry; the entries start with a standard deviation of 0.02 to 0.04.}
+\label{tab:dp-movement}
+\end{table}
+
+\paragraph{What a random readout sees.}
+Let a view have class means $\boldsymbol{\delta}$ apart and covariance $s^2\mathbf{I}$ in $\mathbb{R}^D$. For a random direction
+$\mathbf{r}$ the squared class separation along $\mathbf{r}$ is, in expectation, $\frac{1}{D}$ of the separation
+$\|\boldsymbol{\delta}\|^2/s^2$ that the best readout sees. At the start of fine-tuning, what the pooled views already know about the
+label is therefore close to invisible, and the gradient asks the encoder for the whole task again. Where data and steps suffice,
+the encoder provides it for any head, and all heads end up alike; where they do not, the starting point decides.
+
+\paragraph{What a random start leaves behind.}
+A wide head with a random start is not only blind but noisy. Let it read $D$ standardised features of $n$ training rows. The training loss depends on $\mathbf{W}$ only through its products with
+these rows, so no gradient carries information about the part of the random start that is orthogonal to all of them; this is the frozen subspace of \citet{advani-etal-2020-dynamics}. A new text reads this part as noise, with standard deviation
+$\sqrt{s/3}$ for the usual uniform start, where $s$ is the share of the text's squared feature norm that lies outside the span of the training rows. What training does not unlearn in time inside the span adds to it. On STS with HelaBERT-small, with
+$11{,}904$ pooled features and 3{,}197 rows, a head trained on the frozen encoder keeps noise of $0.40$ on development texts, more than the spread of the target ($0.27$), and reaches a Spearman correlation of 28; the same head started at zero, with the mean target as its intercept, reaches 71.
+Raising its learning rate up to twentyfold does not close this gap. With the encoder fine-tuned as usual the scores are 42 and 78; removing the part of the trained weights outside the span of the training rows lifts the 42 to 48, and damping the directions in which these rows hardly differ as well lifts it to 62, so the rest of the damage is in what the encoder has learned under a noisy head. In classification the learned margins outgrow the noise, and the random start costs 2 to 6 points.
+
+\paragraph{Pairs of texts.}
+For a pair, one pooling over both segments mixes a short text into a long one. If only segment $a$, with a share $\pi$ of the
+tokens, carries class information, the squared Mahalanobis distance between the classes shrinks by the factor
+$\pi^2/(\pi^2 + \tau(1-\pi)^2)$, where $\tau$ is the ratio of the segments' covariances: at $\tau = 1$ to $1.2\%$ for the median
+comment and article of SA ($\pi = 0.10$). And whether two texts \emph{match} cannot be read from their summaries one by one: if
+each segment has the same distribution in both classes, as headlines and articles in NHP nearly do, no score
+$f(\mathbf{p}_a) + g(\mathbf{p}_b)$ separates the classes on average, while for matched pairs with correlated coordinates the
+log-likelihood ratio is linear in $(\mathbf{p}_a - \mathbf{p}_b)^2$ and $\mathbf{p}_a \odot \mathbf{p}_b$. Finally, tokens have to be compared
+\emph{before} they are pooled. With $k$ matching token pairs of correlation $\rho$ among $n_a \times n_b$, the similarity of the two
+means detects a match with $d' = k\rho\sqrt{H/(n_a n_b)}$; if every token of $a$ is first compared with its best partner in $b$, the
+factor $\sqrt{n_b}$ is replaced by the cost of a search over $n_b$ candidates, about $\sqrt{2\log n_b}$.
+
+\subsection{Architecture}
+\label{subsec:coattn-arch}
+
+Figure~\ref{fig:coattn-arch} shows the head. Inputs are framed as in pre-training, \texttt{[CLS]} $x_a$ \texttt{[SEP]}, or \texttt{[CLS]} $x_a$ \texttt{[SEP]} $x_b$ \texttt{[SEP]} for
+a pair. Let $\mathbf{c}$ be the final \texttt{[CLS]} state, and let $S_a$ and $S_b$ be the content positions of the two segments
+(for a single text, only $S_a$).
+
+\paragraph{Streams.}
+The final states $\mathbf{h}_i$, $i \in S_s$, of each segment $s$ form one stream. For a pair, each token is also compared with its soft
+match in the other segment $\bar{s}$:
+\begin{align}
+  \beta_{ij} &= \operatorname{softmax}_{j \in S_{\bar{s}}}\!\bigl(\cos(\mathbf{x}_i, \mathbf{x}_j)/t\bigr), \\
+  \mathbf{g}_i &= \sum_{j \in S_{\bar{s}}} \beta_{ij}\, \mathbf{x}_j, \label{eq:dp-match} \\
+  \mathbf{r}_i &= \bigl[\,|\mathbf{x}_i - \mathbf{g}_i|;\ \mathbf{x}_i \odot \mathbf{g}_i\,\bigr], \label{eq:dp-rel}
+\end{align}
+with $t = 0.05$, once for the token embeddings and once for the final states as $\mathbf{x}$. Comparing before aggregating follows
+\citet{parikh-etal-2016-decomposable}, \citet{wang-jiang-2017-compare} and \citet{chen-etal-2017-enhanced}.
+
+\paragraph{Two views of every stream.}
+For a stream with vectors $\mathbf{x}_i$, $i \in S$,
+\begin{align}
+  \mathbf{m} &= \frac{1}{|S|}\sum_{i \in S} \mathbf{x}_i, \label{eq:dp-mean} \\
+  \alpha_{ik} &= \operatorname{softmax}_{i \in S}\!\bigl(\mathbf{q}_k^{\top}(\mathbf{x}_i - \mathbf{m})\bigr), \\
+  \mathbf{a}_k &= \sum_{i \in S} \alpha_{ik}\, \mathbf{x}_i, \label{eq:dp-att}
+\end{align}
+with one query $\mathbf{q}_k$ per class $k$ (for regression, one each for higher and lower values).
+
+\paragraph{Classifier.}
+All means and attention views are concatenated with $\mathbf{c}$ into $\mathbf{f}$, each feature is standardised with a fixed mean and
+scale from the training rows, and a linear layer with dropout gives the logits. We do not use layer normalisation here: it
+rescales every example, which hides how large $|\mathbf{x}_i - \mathbf{g}_i|$ is, that is, how good the best match is.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={rectangle, rounded corners=3pt, draw=black!70, thick,
+              align=center, inner sep=4pt},
+  tok/.style={rectangle, rounded corners=1.5pt, minimum width=0.8cm,
+              minimum height=0.52cm, inner sep=1pt, font=\scriptsize},
+  sega/.style={tok, draw=black!60, fill=gray!15},
+  segb/.style={tok, draw=black!60, fill=gray!35},
+  special/.style={tok, draw=black!35, densely dashed, text=black!55},
+  clstok/.style={tok, draw=teal!60!black, fill=teal!15},
+  arr/.style={-{Stealth[length=4pt,width=3pt]}, thick, black!65},
+  carr/.style={-{Stealth[length=4pt,width=3pt]}, thick, teal!60!black},
+  sarr/.style={-{Stealth[length=4pt,width=3pt]}, thick, green!40!black, densely dashed},
+  lbl/.style={font=\scriptsize, inner sep=1.5pt},
+]
+% ---- encoder and its final states
+\node[box, fill=gray!12, minimum width=11.15cm, minimum height=0.6cm] (enc) at (-0.775,0) {Pre-trained encoder};
+\node[clstok] (t0) at (-5.85,-1.05) {\texttt{[CLS]}};
+\foreach \i/\x in {1/-3.5,2/-2.6,3/-1.7} \node[sega] (a\i) at (\x,-1.05) {$\mathbf{h}_{\i}$};
+\node[special] (s1) at (-0.6,-1.05) {\texttt{[SEP]}};
+\foreach \i/\n/\x in {1/4/0.6,2/5/1.5,3/6/2.4,4/7/3.3} \node[segb] (b\i) at (\x,-1.05) {$\mathbf{h}_{\n}$};
+\node[special] (s2) at (4.3,-1.05) {\texttt{[SEP]}};
+\foreach \n in {t0,a1,a2,a3,s1,b1,b2,b3,b4,s2} \draw[arr, black!45] (enc.south -| \n) -- (\n.north);
+\draw[black!55] ($(a1.south west)+(0.02,-0.07)$) -- ++(0,-0.1) -| ($(a3.south east)+(-0.02,-0.07)$);
+\draw[black!55] ($(b1.south west)+(0.02,-0.07)$) -- ++(0,-0.1) -| ($(b4.south east)+(-0.02,-0.07)$);
+\node[lbl] (sa) at (-2.6,-1.68) {segment $a$};
+\node[lbl] (sb) at (1.95,-1.68) {segment $b$};
+
+% ---- streams
+\node[box, fill=white, minimum width=3.6cm] (st1) at (-2.6,-2.75) {token stream\\[1pt] $\mathbf{x}_i = \mathbf{h}_i$};
+\node[box, fill=white, minimum width=4.6cm] (st2) at (1.95,-2.75)
+  {relation streams (pairs)\\[1pt] $\mathbf{x}_i = \bigl[\,|\mathbf{h}_i - \mathbf{g}_i|;\ \mathbf{h}_i \odot \mathbf{g}_i\,\bigr]$};
+\coordinate (bus) at (0,-2.05);
+\draw[thick, black!65] (sa.south) -- (sa.south |- bus) -- (sb.south |- bus) -- (sb.south);
+\draw[arr] (st1.north |- bus) -- (st1.north);
+\draw[arr] (st2.north |- bus) -- (st2.north);
+\node[lbl, align=left, anchor=west] at (4.4,-2.75) {per segment; relations on embeddings\\ and on final states; $\mathbf{g}_i$: soft match\\ of token $i$ in the other segment};
+
+% ---- views
+\node[lbl, font=\small] (v1t) at (-2.3,-4.2) {\textbf{View 1:} attention};
+\node[lbl, below=1pt of v1t] (v1f) {$\mathbf{a}_k = \sum_i \alpha_{ik}\mathbf{x}_i,\ \ \boldsymbol{\alpha}_k = \mathrm{softmax}(\mathbf{q}_k^{\top}(\mathbf{x}_i - \mathbf{m}))$};
+\coordinate (v1b) at ($(v1f.south)+(-1.75,-0.62)$);
+\foreach \x/\y in {0/0.08, 1/0.48, 2/0.10} \fill[blue!55] ($(v1b)+(0.3*\x,0)$) rectangle ++(0.2,\y);
+\draw[black!45] ($(v1b)+(-0.08,0)$) -- ++(0.96,0);
+\node[lbl, anchor=west] at ($(v1b)+(1.0,0.12)$) {one informative token};
+\coordinate (v1low) at ($(v1b)+(0,-0.05)$);
+\begin{scope}[on background layer]
+  \node[box, draw=blue!50!black, fill=blue!6, inner sep=4pt, fit=(v1t)(v1f)(v1low)] (v1) {};
+\end{scope}
+\node[lbl, font=\small] (v2t) at (2.55,-4.2) {\textbf{View 2:} mean};
+\node[lbl, below=1pt of v2t] (v2f) {$\mathbf{m} = \frac{1}{|S|}\sum_{i \in S}\mathbf{x}_i$};
+\coordinate (v2b) at ($(v2f.south)+(-1.45,-0.58)$);
+\foreach \x in {0,1,2} \fill[orange!75] ($(v2b)+(0.3*\x,0)$) rectangle ++(0.2,0.2);
+\draw[black!45] ($(v2b)+(-0.08,0)$) -- ++(0.96,0);
+\node[lbl, anchor=west] (v2e) at ($(v2b)+(1.0,0.12)$) {evidence spread out};
+\coordinate (v2low) at ($(v2b)+(0,-0.05)$);
+\begin{scope}[on background layer]
+  \node[box, draw=orange!70!black, fill=orange!8, inner sep=4pt, fit=(v2t)(v2f)(v2e)(v2low)] (v2) {};
+\end{scope}
+\coordinate (mid) at (0,-3.42);
+\draw[thick, black!65] (st1.south) -- (st1.south |- mid) -- (st2.south |- mid) -- (st2.south);
+\draw[arr] (v1.north |- mid) -- (v1.north);
+\draw[arr] (v2.north |- mid) -- (v2.north);
+
+% ---- classifier
+\node[box, fill=violet!8, minimum width=11.15cm, minimum height=0.6cm] (cat) at (-0.775,-6.35)
+  {$\mathbf{f} = \bigl[\,\mathbf{c};\ \mathbf{m}\text{'s};\ \mathbf{a}_k\text{'s}\,\bigr]$, each feature standardised};
+\node[box, fill=purple!7, below=0.4cm of cat] (lin) {Dropout $\to$ Linear $(\mathbf{W}, \mathbf{b})$, fixed};
+\node[box, fill=yellow!15, rounded corners=8pt, right=0.6cm of lin] (out) {$\hat{\mathbf{y}}$};
+\draw[carr] (t0.south) -- (t0.south |- cat.north) node[pos=0.5, left, lbl, text=teal!50!black] {$\mathbf{c}$};
+\draw[arr] (v1.south) -- (v1.south |- cat.north);
+\draw[arr] (v2.south) -- (v2.south |- cat.north);
+\draw[arr] (cat.south) -- (lin.north);
+\draw[arr] (lin.east) -- (out.west);
+
+% ---- closed-form start
+\node[box, draw=green!40!black, fill=green!6, align=left, font=\scriptsize, anchor=north west, text width=3.9cm] (cf) at (5.35,-4.0)
+  {\textbf{Closed-form solution} (training rows, encoder not yet tuned)\\[2pt]
+   1.\ M: ridge on $[\mathbf{c}; \mathbf{m}\text{'s}] \to \boldsymbol{\delta}_k$\\[1pt]
+   2.\ E: $\mathbf{q}_k = \boldsymbol{\delta}_k / \mathrm{sd}(\boldsymbol{\delta}_k^{\top}(\mathbf{x}_i {-} \mathbf{m}))$\\[1pt]
+   3.\ M: ridge on $\mathbf{f} \to \mathbf{W}, \mathbf{b}$\\[1pt]
+   Steps 2 and 3 twice; each row is read with queries fitted without it.};
+\draw[sarr] (cf.south) |- ($(lin.east)+(0,-0.42)$) -| (lin.south);
+\draw[sarr] ($(cf.west)+(0,0.35)$) -- ++(-0.28,0) |- ($(v1.north)+(1.2,0.18)$) -- ($(v1.north)+(1.2,0)$);
+\end{tikzpicture}
+\caption{Dual pooling classification head. Every segment gives a stream of its final token states and, for a
+pair, streams of relations between each token and its soft match in the other segment (on the embeddings and on the final states). Each stream is pooled twice: \textbf{View~1} (blue) is
+an attention with one query per class and answers for evidence in a single token, \textbf{View~2} (orange) is a mean and
+answers for evidence that is spread out. The \texttt{[CLS]} state $\mathbf{c}$ is kept (teal). Queries and classifier start at
+a closed-form solution (green, dashed) and stay there; only the encoder is fine-tuned.}
+\label{fig:coattn-arch}
+\end{figure*}
+
+\subsection{Two Views, Two Kinds of Evidence}
+\label{subsec:coattn-design}
+
+The two views are the sufficient statistics of two limiting cases. Let the tokens of a text be $\mathcal{N}(\mathbf{0}, \boldsymbol{\Sigma})$
+in one class, and let the other class shift some of them by $\boldsymbol{\delta}$. If all are shifted, the log-likelihood ratio is
+linear in the mean $\mathbf{m}$. If one token at an unknown position is shifted, then with
+$\ell_i = \boldsymbol{\delta}^{\top}\boldsymbol{\Sigma}^{-1}\mathbf{h}_i - \frac{1}{2}\boldsymbol{\delta}^{\top}\boldsymbol{\Sigma}^{-1}\boldsymbol{\delta}$ it is
+\begin{equation}
+  \log \frac{1}{n}\sum_i e^{\ell_i} = \sum_i \alpha_i \ell_i - \mathrm{KL}\bigl(\boldsymbol{\alpha} \,\|\, \mathrm{uniform}\bigr)
+  \label{eq:dp-lme}
+\end{equation}
+with $\boldsymbol{\alpha} = \operatorname{softmax}(\boldsymbol{\ell})$: the score of the attention-pooled state minus a penalty for the search, and $\alpha_i$ is the posterior probability that token $i$ is
+the informative one. The queries of the attention view are thus not free parameters: they are the class directions
+$\boldsymbol{\Sigma}^{-1}\boldsymbol{\delta}_k$, which the mean view can estimate.
+
+Offensive language detection shows that they point at the evidence. Its annotators also marked the offensive words of each text, which no head is shown.
+On the offensive development texts (HelaBERT-small, three splits), the attention weights of our queries separate marked from unmarked words with an area under the ROC curve of
+$0.95$ before any fine-tuning, from the labels of whole texts alone, and of $0.97$ after it. The attention of the published head starts at $0.52$, which is chance, and reaches $0.92$ after five epochs.
+
+\subsection{Solving the Head}
+\label{subsec:dp-start}
+
+A head that stays at its random start might as well be computed. We solve queries and classifier in closed form from the training rows
+and the pre-trained encoder, and then fine-tune only the encoder:
+\begin{enumerate}
+  \item \textbf{M-step.} Ridge regression of the one-hot labels on $\mathbf{c}$ and the means. Its weights on a stream estimate the
+        class directions $\boldsymbol{\delta}_k$ of that stream.
+  \item \textbf{E-step.} $\mathbf{q}_k = \boldsymbol{\delta}_k / \mathrm{sd}\bigl(\boldsymbol{\delta}_k^{\top}(\mathbf{x}_i - \mathbf{m})\bigr)$, so that
+        $\alpha_{ik}$ is the posterior of Eq.~\eqref{eq:dp-lme}.
+  \item \textbf{M-step.} Ridge regression on all of $\mathbf{f}$ gives the classifier. A second round takes $\mathbf{q}_k$ from this
+        classifier's weights on $\mathbf{a}_k$.
+\end{enumerate}
+No development or test row is used, and nothing is tuned by hand: the ridge penalty and the round have the lowest exact leave-one-out loss,
+which needs one eigendecomposition per fit. Of the penalties within one standard error of the lowest loss we take the largest, since a fit that nearly
+interpolates its training rows leaves the encoder residuals that are too small by the factor $1 - H_{ii}$, with $\mathbf{H}$ the hat matrix.
+Fitting a head before fine-tuning is known to protect pre-trained features \citep{kumar-etal-2022-finetuning,ren-etal-2023-prepare}; here it also decides
+whether the pooled views are read at all.
+
+\paragraph{Honest queries.}
+Step 2 fits the queries on the same rows whose attention features train the classifier in step 3. Let $\mathbf{z}_i$ be the inputs of the first
+regression, $\mathbf{A}$ its regularised Gram matrix, and $\mathbf{e}_i$ the leave-one-out residuals of row $i$. Its weights are then exactly
+\begin{equation}
+  \mathbf{W} = \mathbf{W}^{(-i)} + \mathbf{e}_i\, \mathbf{z}_i^{\top}\mathbf{A}^{-1},
+  \label{eq:dp-honest}
+\end{equation}
+where $\mathbf{W}^{(-i)}$ is the solution without row $i$. A query taken from $\mathbf{W}$ thus knows the label of the row it reads: it attends where that label
+is easiest to defend. The attention views of the training rows look better than those of new texts ever will, the leave-one-out loss is too low, and
+the penalty too small. For row $i$ we therefore attend with the queries of $\mathbf{W}^{(-i)}$, as in stacking \citep{wolpert-1992-stacked} and cross-fitting
+\citep{chernozhukov-etal-2018-double}, here with one fold per row. By Eq.~\eqref{eq:dp-honest} no refit is needed, only one more dot product per token. New texts are read with the
+queries of all rows. Similarity (STS) shows the effect most: with ordinary queries the leave-one-out loss is 20 to 45\% below the loss on held-out rows, with honest
+ones within 8\%.
+
+\paragraph{The head is not trained further.}
+In one step of Adam every weight moves by about $\eta_t$, so an output moves by up to $\eta_t \sum_j |f_j|$. This grows with the number of features $D$, while the
+weights of a ridge solution shrink with $D$. A random head of width $H$ stays where it starts; a solution spread over many pooled features does not. For pairs
+($D = 31H$ with two classes) the cosine of a trained classifier with its start falls to between $0.89$ and $0.99$, and part of what the start had gained is
+lost again. With queries and classifier fixed, only the encoder changes, and it adds what the pre-trained features lack: at the ridge solution the
+residuals are uncorrelated with every feature up to the penalty.
+
+\paragraph{Or start at the best constant.}
+The other way to a wide head is a start without noise: weights at zero and the intercept at the best constant prediction, the mean target or the log class shares. The first step of Adam then gives every feature one vote of the same size, the sign of its
+covariance with the label, and further training follows the ridge path. As long as the noise of a batch of $B$ rows dominates its gradient, the weights move on average like gradient flow for the time $\tau = \sqrt{B}\sum_t \eta_t / \sigma$, with $\sigma$ the rms residual, and gradient
+flow for the time $\tau$ is close to ridge regression with penalty $n/\tau$ \citep{ali-etal-2019-continuous}. The training recipe thus implies the penalty
+\begin{equation}
+  \lambda = \kappa\, n\, \sigma \Big/ \Bigl(\sqrt{B}\, \textstyle\sum_t \eta_t\Bigr),
+  \label{eq:dp-implied}
+\end{equation}
+with $\kappa = 1$ for squared loss and $\kappa = C$ for cross-entropy. On the frozen encoder of HelaBERT-small the outputs of heads trained in this way have a cosine similarity of $0.97$ or more with those of some ridge solution in all 32 combinations of task, input and recipe that we tried, and
+Eq.~\eqref{eq:dp-implied}, which has no fitted constant, gives the penalty of that solution within a factor of two in 25 of them. A solved head takes its penalty from the data and has it before the first step; a head trained from zero gets the one of its recipe, and only at the end.
+The intercept is not a detail. It moves by less than $0.01$ in a run, so a regression head that starts without it has to build the mean target out of the encoder's states. On the development splits of STS this costs our architecture 2.6 points and the standard head 9.1.
+The random start itself harms the standard head as long as it is larger than what training can move: with its usual random weights multiplied by 1, 0.3, 0.1 and 0.03 it reaches 63.7, 68.8, 70.2 and 70.7 there, from zero 70.9.
+The other heads gain as well when their last layer starts at the best constant, and then they are level: 71.2 for the default head and the published dual pooling head, 70.6 for the \texttt{[CLS]} head with a hidden layer, 71.7 for our earlier head that pools the whole pair twice. Our architecture reaches 77.6 from this start.
+In the experiments we compare our head with both, its own architecture and the standard head started in this way.
+
+\paragraph{Variants without a gain.}
+On development splits we also tested (i) token streams from the embeddings and the middle layer next to the last one: they improve the
+start on five of six tasks, but not the fine-tuned model ($+0.03$ points on average over the six), since under a strong ridge penalty every feature casts a vote of its own, and
+features without new information only add variance; (ii) interpolating the weights of the best checkpoint and the start as in
+\citet{wortsman-etal-2022-robust} ($-0.08$); (iii) solving the head again after the first epoch ($-0.2$ on four tasks), all three with a classifier that is trained further; (iv) training every row against the classifier
+fitted without it, which removes the factor $1 - H_{ii}$ altogether but broke down in one of six runs on STS; (v) solving the fixed head of the final version once more after the last epoch,
+which costs HelaBERT-small 0.5 points on average over the four tasks, although it gains 0.8 on STS with HelaBERT-base and 2.3 with XLM-R-base; and (vi) on SA, whose 7{,}024 training rows comment on only 214 articles, leaving out whole articles instead of rows when the head is solved,
+with an intercept for each article: over ten development splits by article and both encoders it gains 0.5 points ($p = 0.07$), less certain than we had asked for. None was adopted.
+
+\subsection{Experiments}
+\label{subsec:dp-experiments}
+% Add the paper's own citation keys for Sinhala-GLUE, its data sets, SinBERT and XLM-R.
+
+\paragraph{Tasks.}
+We use the four sentence-level tasks of Sinhala-GLUE. In sentiment analysis (SA, three classes; 7{,}024 training and 1{,}724 test rows)
+and news headline prediction (NHP, does this headline belong to this article?; 7{,}865 and 1{,}967) a row is a pair of texts, a comment or headline and an
+article. Semantic textual similarity (STS; 3{,}997 and 999) scores a pair of sentences, and offensive language detection (OLD; 7{,}500 and 2{,}500) labels a
+single text. STS is scored with Spearman's $\rho$, the others with macro F1.
+
+\paragraph{Protocol.}
+All heads are trained in the benchmark's own harness with its settings: AdamW with a peak learning rate of $2\cdot10^{-5}$, batches of 32, five epochs, and the
+checkpoint with the best score on a random fifth of the training rows. We report means over runs with different development splits: ten for the standard head, the default head and
+the dual pooling head on both HelaBERT encoders, five for everything else; two heads are always compared on the runs they share. Runs that never
+leave the level of a constant prediction are repeated with another seed, by the same rule for every head. Differences are tested with a paired $t$-test over the runs and a paired
+bootstrap over the test rows, with Holm's correction over all rows of a table. The design of the head was chosen on development splits only and fixed before its
+first test score was computed.
+The harness fixes the random seed, so all runs of a trained head share one random start, and no test over the runs can tell a good head from a lucky start. We therefore repeat the main comparison with a new random start in every run.
+This repetition, the comparisons at other learning rates and training lengths, with few training rows and with other encoders, the four further single-text tasks, and the ablations on HelaBERT-base use our own trainer. It follows the same protocol without the repetition of failed runs; on the twelve combinations of head and task that we
+trained in both, the mean scores differ by $-0.03$ points on average and by $0.7$ at most. A difference is always taken between runs of the same trainer.
+
+\paragraph{Baselines.}
+The standard head is a linear layer on $\mathbf{c}$. The default head of the Transformers library adds a randomly initialised dense layer with $\tanh$. Since
+Section~\ref{subsec:dp-diagnosis} suggests that a head could simply learn too slowly, we also train both with 50 times the learning rate for the head's own
+parameters ($10^{-3}$), and since it also shows that the start matters, we train the standard head from the best constant prediction (Section~\ref{subsec:dp-start}), with a standardised $\mathbf{c}$ as in our head.
+We also compare with a \texttt{[CLS]} head with one hidden layer, with the dual pooling head as we first published it (593 thousand parameters), and with a later, smaller version of it, whose two views of the whole text are read by a trained classifier.
+
+\subsection{Results}
+\label{subsec:dp-results}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def. \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-small}} \\
+SA & 68.53 & 69.22 & \textbf{69.97} & ${+}1.44$ & ${+}0.75$ \\
+OLD & 83.06 & 82.39 & \textbf{83.13} & ${+}0.06$ & ${+}0.74$ \\
+NHP & 71.74 & 72.35 & \textbf{73.09} & ${+}1.35$ & ${+}0.74$ \\
+STS & 62.60 & 67.74 & \textbf{75.11} & ${+}12.51^{*}$ & ${+}7.37^{*}$ \\
+mean & 71.49 & 72.92 & \textbf{75.32} & ${+}3.84^{*}$ & ${+}2.40^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-base}} \\
+SA & 72.41 & 72.96 & \textbf{73.13} & ${+}0.72$ & ${+}0.17$ \\
+OLD & 84.04 & 83.91 & \textbf{84.35} & ${+}0.31$ & ${+}0.44$ \\
+NHP & 74.87 & 74.99 & \textbf{75.07} & ${+}0.20$ & ${+}0.08$ \\
+STS & 71.17 & 74.37 & \textbf{78.37} & ${+}7.19^{*}$ & ${+}4.00^{*}$ \\
+mean & 75.62 & 76.56 & \textbf{77.73} & ${+}2.11^{*}$ & ${+}1.17^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{Test scores on Sinhala-GLUE ($\times 100$; macro F1, for STS Spearman's $\rho$), and the difference between our head and the standard and default heads.
+$^{*}$: $p < 0.05$ both over runs and over test rows, for single tasks after Holm's correction.}
+\label{tab:dp-main}
+\end{table}
+
+\paragraph{Sinhala-GLUE.}
+Table~\ref{tab:dp-main} gives the main comparison, with ten runs per head. Our head is ahead of the standard head and of the default head on all eight combinations of encoder and task. Averaged over
+the eight, the lead is 3.0 points over the standard head and 1.8 points over the default head. Most of it comes from STS, where the standard head has only 500 steps to teach
+HelaBERT-small how to compare two sentences and reaches 62.6; with token relations and a solved head the same encoder reaches 75.1, as much as the default head gets out of HelaBERT-base (74.4), which has almost five times as many parameters.
+Without STS the lead shrinks to 0.7 and 0.5 points but remains significant over the two encoders; on HelaBERT-base alone it is not ($+0.4$ and $+0.2$). Of the single tasks only STS is significant after correction, on
+both encoders, so our claim concerns the average over tasks. OLD, a single-text task with 6{,}000 texts to train on, is a tie on HelaBERT-small, and so is NHP on HelaBERT-base.
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{HelaBERT-small} & \multicolumn{5}{c}{HelaBERT-base} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+ & SA & OLD & NHP & STS & mean & SA & OLD & NHP & STS & mean \\
+\midrule
+Standard & ${+}1.59$ & ${+}0.28$ & ${+}1.79$ & ${+}12.73^{*}$ & ${+}4.10^{*}$ & ${+}0.82$ & ${+}0.39$ & ${+}0.45$ & ${+}6.02$ & ${+}1.92^{*}$ \\
+Standard, best constant & ${+}1.23$ & ${+}0.44$ & ${+}1.92^{*}$ & ${+}6.73^{*}$ & ${+}2.58^{*}$ & ${-}0.83$ & ${+}0.70$ & ${+}1.01$ & ${+}2.29$ & ${+}0.79$ \\
+Standard, faster head & ${+}1.79$ & ${+}0.15$ & ${+}2.00$ & ${+}10.24^{*}$ & ${+}3.55^{*}$ & ${-}0.30$ & ${+}0.45$ & ${+}0.27$ & ${+}5.77^{*}$ & ${+}1.55^{*}$ \\
+Default & ${+}0.72$ & ${+}1.02$ & ${+}0.82$ & ${+}7.37^{*}$ & ${+}2.48^{*}$ & ${+}0.05$ & ${+}0.63$ & ${-}0.17$ & ${+}1.87$ & ${+}0.59$ \\
+Default, faster head & ${+}1.67$ & ${+}0.78$ & ${+}1.17$ & ${+}7.42^{*}$ & ${+}2.76^{*}$ & ${-}0.41$ & ${+}0.25$ & ${+}0.65$ & ${+}4.72^{*}$ & ${+}1.30^{*}$ \\
+\texttt{[CLS]} + hidden layer & ${+}0.96$ & ${+}0.28$ & ${+}1.26$ & ${+}8.41^{*}$ & ${+}2.73^{*}$ & ${+}0.48$ & ${+}0.35$ & ${+}0.72$ & ${+}0.94$ & ${+}0.62$ \\
+Dual pooling, trained & ${+}0.90$ & ${+}0.38$ & ${+}0.97$ & ${+}12.53^{*}$ & ${+}3.69^{*}$ & ${-}0.05$ & ${+}0.46$ & ${+}1.14$ & ${+}7.15$ & ${+}2.18^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{Our head against each of the other heads on Sinhala-GLUE: difference of the test scores over the five runs that all heads share ($^{*}$ as in Table~\ref{tab:dp-main}). \emph{Faster head}: the head is trained with 50 times the learning rate.
+\emph{Dual pooling, trained}: our earlier head, with the two views of the whole text and a trained classifier. On HelaBERT-base, \emph{best constant} and the two faster heads come from the runs with their own random starts (Table~\ref{tab:dp-seeds}), without the STS runs that broke down.}
+\label{tab:dp-heads}
+\end{table*}
+
+\paragraph{Other heads.}
+Table~\ref{tab:dp-heads} sets our head against seven others. On HelaBERT-small it is ahead of every one of them on every task, by 2.5 to 4.1 points on average, and all seven averages are significant. The strongest of the seven are the default head and the standard head that starts at the best constant prediction ($+2.5$ and $+2.6$ for ours).
+Neither a faster head nor a hidden layer nor a trained classifier on two views of the whole text replaces a good start and views of each text on its own. On HelaBERT-base the averages are smaller; those over the standard head and over our earlier dual pooling head are significant ($+1.9$ and $+2.2$ in these five runs), those over the default head and the \texttt{[CLS]} head with a hidden layer are not ($+0.6$ each). With 50 times the learning rate for the head, the standard and the default head of HelaBERT-base are 1.5 and 1.3 points behind ours on average, both significant, but level with it without STS ($+0.1$ and $+0.2$).
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{HelaBERT-small} & \multicolumn{5}{c}{HelaBERT-base} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+ & SA & OLD & NHP & STS & mean & SA & OLD & NHP & STS & mean \\
+\midrule
+Standard & ${+}0.78$ & ${+}0.75$ & ${+}1.18$ & ${+}11.80^{*}$ & ${+}3.63^{*}$ & ${+}0.26$ & ${+}0.22$ & ${+}1.05$ & ${+}6.83^{*}$ & ${+}2.09^{*}$ \\
+Default & ${+}0.37$ & ${+}0.72$ & ${+}1.11$ & ${+}8.41^{*}$ & ${+}2.65^{*}$ & ${-}0.55$ & ${+}0.17$ & ${+}0.98$ & ${+}4.25^{*}$ & ${+}1.21^{*}$ \\
+Published dual & ${+}1.10$ & ${+}0.67$ & ${+}1.99^{*}$ & ${+}7.07^{*}$ & ${+}2.71^{*}$ & ${+}0.63$ & ${-}0.04$ & ${+}5.96$ & ${+}2.30^{*}$ & ${+}2.21$ \\
+Standard, best const. & ${+}0.46$ & ${+}1.04^{*}$ & ${+}0.74$ & ${+}6.87^{*}$ & ${+}2.28^{*}$ & ${-}0.83$ & ${+}0.70$ & ${+}1.01$ & ${+}2.29$ & ${+}0.79$ \\
+Earlier dual, best const. & -- & -- & -- & -- & -- & ${-}1.01$ & ${-}0.27$ & ${+}1.39$ & ${+}1.46$ & ${+}0.39$ \\
+Ours, best const. & ${-}0.39$ & ${+}0.68$ & ${-}0.65$ & ${-}0.55$ & ${-}0.23$ & ${-}1.08$ & ${+}0.19$ & ${-}0.47$ & ${-}0.46$ & ${-}0.46$ \\
+\bottomrule
+\end{tabular}
+\caption{The comparison again with a new random start in every run, in our own trainer: our head minus each of the others (ten runs with HelaBERT-small and for STS with HelaBERT-base, where five were added after the first five had been seen; five for the other tasks of HelaBERT-base; $^{*}$ as in Table~\ref{tab:dp-main}; a number in brackets: tasks in the mean, if not all four).
+\emph{Best const.}: the last layer starts with weights at zero and the intercept at the best constant prediction, and is trained; \emph{earlier dual}: the trained head of Table~\ref{tab:dp-heads}. On HelaBERT-base the STS runs that broke down are left out.}
+\label{tab:dp-seeds}
+\end{table*}
+
+\paragraph{A new random start in every run.}
+The benchmark fixes the seed, so all runs of a trained head share one random start, and a lucky or unlucky draw enters every one of them. We ran the comparison again with a different start in every run and added the published head (Table~\ref{tab:dp-seeds}). On HelaBERT-small our head stays ahead of the standard head by 3.6 points (95\% interval 3.3 to 3.9), of the default head by 2.7 and of the published head by 2.7, and without STS by 0.9, 0.7 and 1.3; all six averages are significant.
+Single tasks do move: on OLD the standard head had drawn a lucky start, and the tie of Table~\ref{tab:dp-main} becomes a lead of 0.8 points. Part of the lead is the start and not the pooling. A standard head whose last layer starts at the best constant prediction is 1.4 points better than the usual one, nearly all of it on STS. Our head is 2.3 points ahead of that one as well, and 0.7 without STS (both significant).
+On HelaBERT-base the lead is smaller. It is 2.1 points over the standard head and 1.2 over the default head on average, both significant, and comes from STS ($+6.8$ and $+4.2$) and, over the standard head, from NHP ($+1.1$); without STS it is 0.5 and 0.2 and not significant, and on SA our head is no better than the others.
+Against the heads that start at the best constant prediction, the average lead on HelaBERT-base (0.8 points over the standard head, 0.4 over our earlier dual pooling head) does not pass all our tests.
+Over both encoders the main result stands: with new starts our head is ahead of the standard head by 2.9 points, of the default head by 1.9 and of the published head by 2.5 (all significant). Without STS it is 0.7 ahead of the standard head ($p = 0.01$) and 0.5 ahead of the default head. The last lead is borderline:
+$p = 0.01$ over the runs and $0.04$ over the test rows, but $0.07$ when test rows that share a text are drawn together. All other averages over both encoders in this paragraph that we call significant stay so in that test.
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{One epoch} & \multicolumn{5}{c}{All epochs} \\
+\cmidrule(lr){2-6}\cmidrule(l){7-11}
+Task & Std. & Publ. & Ours & $\Delta$ Std. & $\Delta$ Publ. & Std. & Publ. & Ours & $\Delta$ Std. & $\Delta$ Publ. \\
+\midrule
+\multicolumn{11}{@{}l}{\emph{HelaBERT-small}} \\
+News category & 73.07 & 68.38 & \textbf{87.18} & ${+}14.11^{*}$ & ${+}18.80^{*}$ & 88.57 & 88.03 & \textbf{89.45} & ${+}0.87$ & ${+}1.42$ \\
+News source & 58.36 & 58.17 & \textbf{61.06} & ${+}2.70^{*}$ & ${+}2.89^{*}$ & 62.65 & 62.73 & \textbf{63.32} & ${+}0.67$ & ${+}0.59$ \\
+Sentiment & 62.82 & 58.52 & \textbf{68.85} & ${+}6.03$ & ${+}10.33^{*}$ & 68.79 & \textbf{69.53} & 68.63 & ${-}0.16$ & ${-}0.90$ \\
+Writing style & 95.89 & 96.08 & \textbf{98.02} & ${+}2.13^{*}$ & ${+}1.95^{*}$ & 97.40 & 97.43 & \textbf{98.41} & ${+}1.01^{*}$ & ${+}0.98$ \\
+mean & 72.54 & 70.29 & \textbf{78.78} & ${+}6.24^{*}$ & ${+}8.49^{*}$ & 79.35 & 79.43 & \textbf{79.95} & ${+}0.60^{*}$ & ${+}0.52$ \\
+\midrule
+\multicolumn{11}{@{}l}{\emph{HelaBERT-base}} \\
+News category & 87.45 & 87.97 & \textbf{89.83} & ${+}2.37$ & ${+}1.85$ & 91.00 & 91.36 & \textbf{91.45} & ${+}0.46$ & ${+}0.09$ \\
+News source & 50.38$^{\dagger}$ & \textbf{62.22} & 51.16$^{\dagger}$ & ${+}0.79$ & ${-}11.05$ & 64.65 & 64.66 & \textbf{65.09} & ${+}0.44$ & ${+}0.43$ \\
+Sentiment & 44.89 & 46.28 & \textbf{67.35} & ${+}22.46^{*}$ & ${+}21.08^{*}$ & 70.55 & 70.89 & \textbf{70.95} & ${+}0.40$ & ${+}0.05$ \\
+Writing style & 97.85 & 97.80 & \textbf{98.52} & ${+}0.67^{*}$ & ${+}0.72$ & 98.39 & 98.24 & \textbf{98.67} & ${+}0.28$ & ${+}0.43$ \\
+mean & 70.14$^{\dagger}$ & 73.57 & \textbf{76.72}$^{\dagger}$ & ${+}6.57^{*}$ & ${+}3.15$ & 81.15 & 81.29 & \textbf{81.54} & ${+}0.39$ & ${+}0.25$ \\
+\bottomrule
+\end{tabular}
+\caption{Four single-text tasks with the hyperparameters of our first experiments, after one epoch of fine-tuning and after all epochs: test macro F1 ($\times 100$) of the last epoch, means over five random splits. \emph{Published}: the
+dual pooling head of the first version of this work. $^{*}$: $p < 0.05$ in a $t$-test corrected for overlapping training sets \citep{nadeau-bengio-2003-inference}, for single tasks after Holm's correction over all eight. $^{\dagger}$: one of the five runs ended with the same class for every test text.}
+\label{tab:dp-paper}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\definecolor{dpV3}{HTML}{257DE0}
+\definecolor{dpA}{HTML}{F47230}
+\definecolor{dpV1}{HTML}{00B894}
+\begin{groupplot}[group style={group size=4 by 1, horizontal sep=0.9cm}, scale only axis, width=3.00cm, height=2.7cm,
+  axis line style={black!25}, axis x line*=bottom, axis y line*=left, tick style={black!25}, ticklabel style={font=\scriptsize, black!65},
+  title style={font=\small, yshift=-3pt}, xlabel={epoch}, xlabel style={font=\scriptsize, black!65, yshift=3pt}, ymajorgrids, grid style={black!9},
+  every axis plot/.append style={line width=1pt, line join=round},
+  legend style={draw=none, fill=none, font=\small, legend columns=-1, reverse legend, /tikz/every even column/.append style={column sep=0.5cm}}]
+\nextgroupplot[title={\strut News category}, xmin=-0.02*10, xmax=1.02*10, xtick={0,2,4,6,8,10}, ymin=70, ymax=90, ytick distance=5, ylabel={test macro $F_1$}, ylabel style={font=\scriptsize, black!65, yshift=-4pt}, legend to name=dpcurves]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,73.64) (2,83.82) (3,85.91) (4,86.31) (5,86.90) (6,87.48) (7,87.58) (8,87.61) (9,87.87) (10,88.03)}; \addlegendentry{dual pooling, published}
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,76.70) (2,84.42) (3,86.67) (4,86.87) (5,87.50) (6,87.73) (7,87.65) (8,87.91) (9,88.25) (10,88.57)}; \addlegendentry{standard head}
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,87.32) (1,86.72) (2,87.92) (3,88.66) (4,88.38) (5,88.66) (6,89.05) (7,89.02) (8,89.11) (9,89.35) (10,89.45)}; \addlegendentry{dual pooling, solved (ours)}
+\nextgroupplot[title={\strut News source}, xmin=-0.02*3, xmax=1.02*3, xtick={0,1,2,3}, ymin=56, ymax=64, ytick distance=2]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,57.67) (2,61.53) (3,62.73)};
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,57.64) (2,61.36) (3,62.65)};
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,57.60) (1,59.33) (2,62.16) (3,63.32)};
+\nextgroupplot[title={\strut Sentiment}, xmin=-0.02*6, xmax=1.02*6, xtick={0,1,2,3,4,5,6}, ymin=55, ymax=70, ytick distance=5]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,59.41) (2,66.66) (3,67.86) (4,67.75) (5,69.35) (6,69.53)};
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,62.52) (2,66.99) (3,68.33) (4,68.29) (5,68.34) (6,68.79)};
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,65.45) (1,66.36) (2,68.67) (3,68.43) (4,68.21) (5,68.96) (6,68.63)};
+\nextgroupplot[title={\strut Writing style}, xmin=-0.02*3, xmax=1.02*3, xtick={0,1,2,3}, ymin=96.5, ymax=98.5, ytick distance=0.5]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,96.82) (2,97.19) (3,97.43)};
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,96.54) (2,97.03) (3,97.40)};
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,97.79) (1,98.11) (2,98.30) (3,98.41)};
+\end{groupplot}
+\path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpcurves}} (group c4r1.north east);
+\end{tikzpicture}
+\caption{Test macro F1 after every epoch of fine-tuning HelaBERT-small (means over five splits; the vertical axes differ). At epoch 0 our head is solved while the encoder is still as pre-trained; the other
+heads start at random values and have no such point.}
+\label{fig:dp-curves}
+\end{figure*}
+
+\paragraph{How much training is needed.}
+Table~\ref{tab:dp-paper} and Figure~\ref{fig:dp-curves} show four single-text tasks: news category (2{,}596 training rows), news source (19{,}011), sentiment (2{,}049) and writing style (10{,}008). On HelaBERT-small, solving the head on the pre-trained
+encoder alone, without a step of gradient descent, already gives 87.3, 57.6, 65.4 and 97.8. After one epoch of fine-tuning our head is ahead of the standard head on every task, by 6.2 points on average, and of the published
+dual pooling head by 8.5; a standard head with 50 times the learning rate is still 3.5 points behind. After all epochs the heads are close together, as Section~\ref{subsec:dp-diagnosis} predicts for tasks with enough data and steps:
+the average lead over the standard head is 0.6 points ($p = 0.03$), and only writing style remains significant on its own ($+1.0$). Against a standard head with 50 times the learning rate the average lead after all epochs is not
+significant ($+0.2$). One epoch with our head does not replace full training either: it stays 0.6 points below the standard head after all epochs.
+HelaBERT-base shows the same picture. After one epoch our head is 6.6 points ahead of the standard head on average ($p = 0.001$), mostly on sentiment, where the learning rate of $5\cdot10^{-6}$ leaves the trained heads close to their start; after all epochs
+all heads are level ($+0.4$, $p = 0.15$). At the learning rate of news source, $5\cdot10^{-5}$, HelaBERT-base is not stable: 4 of 30 one-epoch runs ended with a single class for all test texts, once each with the standard head, the two faster heads and
+ours. We count these runs like all others.
+
+\paragraph{Where the gain comes from.}
+Two things separate our head from the standard one: it is solved, and it reads two pooled views. Which of the two counts depends on the task. On the \emph{single texts} of Table~\ref{tab:dp-paper}, after one epoch, solving the standard head
+itself, on \texttt{[CLS]} alone, gives 5.1 of the 6.2 points; the mean view adds 0.4 and the attention view another 0.7. The step from the solved \texttt{[CLS]} head to both views is significant ($+1.1$, $p = 0.03$), and so is the step from the mean
+view alone ($+0.7$, $p = 0.04$). After all epochs the three steps are 0.4, 0.1 and 0.0, and only their sum is significant. On \emph{Sinhala-GLUE}, where three of the four tasks compare two texts, it is the pooling (Table~\ref{tab:dp-parts}): of the
+4.1 points over the standard head in the five shared runs of HelaBERT-small, the solved \texttt{[CLS]} head gives 0.6, the mean views 2.9 and the attention views 0.6, each step significant. On SA, a comment with its article, the solved \texttt{[CLS]} head
+is even 1.8 points behind the trained one, since the pre-trained \texttt{[CLS]} state says little about how the two texts relate (on the frozen encoder it gives 57.2 there, the pooled segments 68.1). On STS it gains 4.1 points, and the pooled views another 8.7.
+The token relations are worth 2.5 points on the three pair tasks ($p < 0.001$), but not on each of them: 5.9 on STS, 1.7 on NHP, where the head without them falls back to the level of the standard head, and nothing on SA, where
+the sentiment of a comment does not depend on which of its words return in the article; there the gain comes from pooling the two texts on their own.
+Training the solved head further costs 0.4 points ($p = 0.001$), and so do queries that have seen the labels of the rows they are used on ($p = 0.03$).
+On HelaBERT-base three of these results hold as well. Our head is 2.4 points ahead of the solved \texttt{[CLS]} head (0.6 without STS, $p = 0.02$), 8.8 ahead of its own architecture with a random start, and the token relations are worth 0.95 points on the pair tasks ($p = 0.005$), all of it on STS. The finer parts are not significant there. The second view, the solved queries, the fixed head and the honest queries bring 0.30, 0.57, 1.41 and 1.45 points on average, again only on STS, where the runs of this encoder differ most ($p = 0.39$, $0.10$, $0.06$ and $0.06$ over the runs).
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Head reads & SA & OLD & NHP & STS & mean \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-small, random start}} \\
+\texttt{[CLS]} & 68.51 & 83.00 & 71.46 & 62.38 & 71.34 \\
+all views & 68.97 & 83.19 & 70.90 & 45.39 & 67.11 \\
+difference & ${+}0.46$ & ${+}0.19$ & ${-}0.56$ & ${-}16.99^{*}$ & ${-}4.23^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-small, best constant}} \\
+\texttt{[CLS]} & 68.88 & 82.84 & 71.33 & 68.38 & 72.86 \\
+all views & 70.45 & 83.13 & 73.47 & 75.12 & 75.54 \\
+difference & ${+}1.57^{*}$ & ${+}0.29$ & ${+}2.14^{*}$ & ${+}6.74^{*}$ & ${+}2.69^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-small, solved}} \\
+\texttt{[CLS]} & 66.71 & 82.95 & 71.63 & 66.44 & 71.93 \\
+all views & 70.10 & 83.28 & 73.25 & 75.11 & 75.43 \\
+difference & ${+}3.39^{*}$ & ${+}0.33$ & ${+}1.62^{*}$ & ${+}8.67^{*}$ & ${+}3.50^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-base, random start}} \\
+\texttt{[CLS]} & 72.19 & 83.97 & 74.46 & 72.08 & 75.68 \\
+all views & 72.62 & 84.20 & 74.50 & 43.10 & 68.61 \\
+difference & ${+}0.43$ & ${+}0.23$ & ${+}0.04$ & ${-}28.98^{*}$ & ${-}7.07^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-base, best constant}} \\
+\texttt{[CLS]} & 73.27 & 83.50 & 74.69 & 76.73 & 77.05 \\
+all views & 73.53 & 84.00 & 76.27 & 79.42 & 78.30 \\
+difference & ${+}0.26$ & ${+}0.51$ & ${+}1.57^{*}$ & ${+}2.68$ & ${+}1.26^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{HelaBERT-base, solved}} \\
+\texttt{[CLS]} & 71.90 & 83.87 & 74.56 & 70.84 & 75.30 \\
+all views & 72.45 & 84.20 & 75.51 & 78.73 & 77.72 \\
+difference & ${+}0.54$ & ${+}0.33$ & ${+}0.95$ & ${+}7.89$ & ${+}2.43^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{How the head starts decides whether pooled views help: test scores of the same encoder with a head that reads only \texttt{[CLS]} and with one that reads all views of our head, for three starts (five runs; ten for STS with HelaBERT-base, without the runs that broke down; $^{*}$ as in Table~\ref{tab:dp-main}).
+\emph{Best constant}: weights at zero, intercept at the best constant prediction.}
+\label{tab:dp-start}
+\end{table}
+
+\paragraph{Does the head have to be solved?}
+It has to start well. Table~\ref{tab:dp-start} crosses the start of the head with what it reads. With the usual random start our architecture is no better than the standard head on SA, NHP and OLD ($+0.0$ on average) and 17 points worse on STS (45.4), where the noise
+of Section~\ref{subsec:dp-diagnosis} is larger than the target. From the best constant prediction, with nothing solved, it is level with the solved head after the benchmark's five epochs (solved minus trained $-0.1$ points on average, 95\% interval $[-0.5, 0.3]$, and at most $0.3$ on any task), and 2.7 points ahead of the standard head
+with the same start: $+6.7$ on STS, $+2.1$ on NHP, $+1.6$ on SA and $+0.3$ on OLD. That start alone brings the standard head 6.0 points on STS, but nothing on NHP and SA, so there the whole lead comes from what the head reads. What pooled views need is thus a start that is not random. Solving them is one such start, and the better one when training is short, as the next paragraph shows. If only the queries of the attention views are random and the classifier is solved, 0.6 points are lost ($p < 0.01$), most of them on STS (1.6).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[scale only axis, width=6.3cm, height=4.4cm, xmode=log, xmin=0.1, xmax=5000, xtick={0.1,1,10,100,1000}, xticklabels={0.1,1,10,100,1000}, minor tick style={draw=none},
+  ymin=-4.5, ymax=17.5, ytick distance=5, axis line style={black!25}, axis x line*=bottom, axis y line*=left, tick style={black!25},
+  ticklabel style={font=\scriptsize, black!65}, label style={font=\scriptsize, black!65}, xlabel={$\varrho$, implied penalty over mean eigenvalue}, ylabel={solved $-$ trained (points)}, ylabel style={yshift=-3pt},
+  ymajorgrids, grid style={black!9}, legend style={draw=none, fill=none, font=\scriptsize, at={(0.02,0.98)}, anchor=north west, row sep=-1pt}, legend cell align=left,
+  error bars/y dir=both, error bars/y explicit, error bars/error bar style={black!40, line width=0.5pt}, error bars/error mark=none]
+\addplot[black!45, line width=0.6pt, forget plot, error bars/y dir=none] coordinates {(0.1,0) (5000,0)};
+\addplot[black!55, densely dashed, line width=0.7pt, forget plot, error bars/y dir=none] coordinates {(40,-4.5) (40,17.5)};
+\addplot[only marks, black!75, mark=*, mark size=1.8pt, mark options={fill=black!75, draw=white, line width=0.3pt}] coordinates {(0.184,-2.12) +- (0,1.44) (0.817,-1.47) +- (0,0.51) (1.32,-0.46) +- (0,2.97) (2.63,-0.55) +- (0,0.39)}; \addlegendentry{STS}
+\addplot[only marks, black!75, mark=square*, mark size=1.6pt, mark options={fill=black!75, draw=white, line width=0.3pt}] coordinates {(0.628,-0.92) +- (0,1.67) (0.699,-0.87) +- (0,1.14) (2.78,-0.26) +- (0,1.01) (3.1,-0.12) +- (0,1.16) (4.48,-0.47) +- (0,1.45) (5,-1.08) +- (0,0.69) (5.1,0.80) +- (0,1.21) (8.97,-0.65) +- (0,0.65) (9.99,-0.39) +- (0,0.50) (18.6,0.19) +- (0,0.91) (18.6,0.68) +- (0,0.26) (22.6,0.21) +- (0,0.53)}; \addlegendentry{SA, NHP, OLD}
+\addplot[only marks, black!75, mark=triangle*, mark size=2.3pt, mark options={fill=black!75, draw=white, line width=0.3pt}] coordinates {(7.91,0.27) +- (0,0.97) (23.7,1.32) +- (0,0.22) (30.3,-1.06) +- (0,1.22) (45.5,0.89) +- (0,0.35) (58.6,0.78) +- (0,1.82) (136,1.31) +- (0,0.59) (182,12.61) +- (0,4.03) (586,8.78) +- (0,3.20)}; \addlegendentry{news, sentiment, style}
+\node[font=\tiny, black!65, anchor=west, inner sep=3.5pt] at (axis cs:0.184,-2.12) {STS};
+\node[font=\tiny, black!65, anchor=west, inner sep=3.5pt] at (axis cs:136,1.31) {style};
+\node[font=\tiny, black!65, anchor=west, inner sep=3.5pt] at (axis cs:182,12.61) {sentiment};
+\node[font=\tiny, black!65, anchor=west, inner sep=3.5pt] at (axis cs:586,8.78) {category};
+\end{axis}
+\end{tikzpicture}
+\caption{Solve the head or train it? Lead of our solved head over the same head trained from the best constant prediction (test scores, with 95\% intervals over the runs), against the penalty that the training recipe implies (Eq.~\eqref{eq:dp-implied}) in units of the mean
+eigenvalue of the features. Dashed: the limit that we had fixed before most of these runs.}
+\label{fig:dp-which}
+\end{figure}
+
+\paragraph{Solve it or train it?}
+Eq.~\eqref{eq:dp-implied} says when each start should win. In units of the mean non-zero eigenvalue of the standardised features, $\max(n, D)$, a recipe implies the penalty $\varrho = 2\kappa\sqrt{B}\,\sigma / (\eta E \max(n, D))$ for $E$ epochs, with $\sigma$ the root mean square error of the best constant prediction. It can be computed before training.
+If $\varrho$ is large, training cannot move a head far enough from zero, and the head should be solved; if it is small, training gets the head wherever it has to go, and solving has nothing to add. Before most of the runs we predicted that the lead of the solved head grows with $\varrho$, and fixed the rule to train below $\varrho = 40$ and to solve above.
+Figure~\ref{fig:dp-which} shows all 24 comparisons that we had planned: Sinhala-GLUE with all training rows and with fewer, and the four single-text tasks after one epoch and after all. The lead does grow with $\varrho$ (rank correlation 0.77). Above 100 the solved head is ahead by 1.3 to 12.6 points; below 3 it is nowhere ahead.
+The rule gives 75.0 points on average over these comparisons, against 74.7 for always solving and 74.0 for always training; the better of the two in every single comparison, which nobody can know beforehand, would give 75.1. Most differences below 40 are within a point, so the rule matters mainly for short training.
+On Sinhala-GLUE the rule trains the head on every task and both encoders ($\varrho$ between 1.3 and 19). This version is ahead of the standard head by 3.2 points on average, of the default head by 2.4 and of the well-started standard head by 1.9, and without STS by 1.0, 0.8 and 0.8 (Table~\ref{tab:dp-seeds}; all six significant). We call this a secondary result, because we wrote the rule down after we had seen how both versions do on STS.
+On the four single-text tasks after all epochs, the head that the rule picks is 0.8 points ahead of the standard head ($p = 0.007$), more than the solved head alone (0.6).
+The rule knows the training recipe but not the encoder, and it does not hold beyond HelaBERT. On STS with XLM-R-base it says that the head should be trained, but the trained version reaches only 68.1, 8.8 points less than the solved one ($p = 0.002$). With an encoder on which this has not been tested, the head should be solved.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & Not & \multicolumn{3}{c@{}}{Fine-tuned under} \\
+\cmidrule(l){3-5}
+Encoder & tuned & Std. & Const. & Solved \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{A new solved head on this encoder}} \\
+HelaBERT-small & 74.0 & 74.4 & 77.3$^{*}$ & 76.2$^{*}$ \\
+HelaBERT-base & 75.8 & 74.0 & 79.3$^{*}$ & 80.7$^{*}$ \\
+XLM-R-base & 74.1 & 73.9 & 74.0 & 78.5$^{*}$ \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{The head it was fine-tuned under}} \\
+HelaBERT-small & & 64.1 & 76.8 & 76.1 \\
+HelaBERT-base & & 42.4 & 78.9 & 79.9 \\
+XLM-R-base & & 70.6 & 70.5 & 76.2 \\
+\bottomrule
+\end{tabular}
+\caption{What the encoder learns on STS (Spearman's $\rho$ $\times 100$ on the development rows, means over ten runs, for XLM-R-base seven). Top: a new head of our kind, solved on the encoder as it was pre-trained and after five epochs of fine-tuning under each of three heads ($^{*}$: $p < 0.05$ over the runs against not tuned).
+Bottom: the score of the head that the encoder was fine-tuned under. \emph{Const.}: our architecture, trained from the best constant prediction. All runs are counted, also those that broke down: with HelaBERT-base four under the standard head and two under \emph{Const.}, with XLM-R-base one under \emph{Const.}}
+\label{tab:dp-learnt}
+\end{table}
+
+\paragraph{What the encoder learns.}
+Section~\ref{subsec:dp-diagnosis} says that the encoder learns through the head it is given. This can be measured. At the end of runs on STS we solved a new head of our kind on the fine-tuned encoder and scored it on the development rows (Table~\ref{tab:dp-learnt}), so that only the encoder differs between the columns.
+After five epochs under the standard head, the new head is no better than one that is solved before any fine-tuning: $+0.4$ points on HelaBERT-small, $-1.8$ on HelaBERT-base ($+0.1$ without the four runs that broke down) and $-0.2$ on XLM-R-base, none of them significant.
+The standard head itself climbs to 64.1, 71.7 (without the broken runs) and 70.6 in these epochs, and stays below the 74.0, 75.8 and 74.1 that our head has before the first step. As far as we can measure, its training only moves into \texttt{[CLS]} what the tokens offered from the beginning.
+Under the solved head the encoder gains 2.2, 4.9 and 4.4 points. Under our architecture trained from the best constant prediction it gains 3.3 and 3.5 points on the two HelaBERT encoders, but nothing on XLM-R-base ($-0.1$), and there the head has to be solved.
+STS is the task with the fewest steps, and on the others this is different. With HelaBERT-small on OLD, NHP and SA (five runs each) the encoder learns as much under the standard head as under ours: a new head of our kind gains 1.8 points on the first and 1.4 on the second, a difference of $-0.4$ (95\% interval $-1.0$ to $0.2$). For NHP and SA we had predicted less than half as much, and were wrong.
+There our lead comes from what the head reads and how it is fitted. A new head of our kind on the encoder that was trained under the standard head is 0.5 points better than the standard head itself ($p < 0.001$), most of the 0.8 points that separate the two heads after the last step (development rows, not planned).
+
+\paragraph{Are the two views independent?}
+No. For small queries, $\mathbf{a}_k = \mathbf{m} + \mathbf{S}_t \mathbf{q}_k + O(\lVert\mathbf{q}_k\rVert^2)$ with $\mathbf{S}_t$ the covariance of the tokens within the text, so the attention views contain the mean view. If the classifier reads the
+attention views and \texttt{[CLS]} only, the scores on the four single-text tasks stay the same ($+0.01$ after one epoch, $+0.05$ after all, all intervals within $\pm 0.43$), and on Sinhala-GLUE it
+loses 0.15 points, which is not significant (Table~\ref{tab:dp-parts}). The mean view is still what makes the attention possible: its
+classifier provides the queries. Pooling twice thus means reading the text once to find out what matters and once more to look for it. This second reading is worth 0.6 points on Sinhala-GLUE with HelaBERT-small (Table~\ref{tab:dp-parts}) and 0.3 points with HelaBERT-base, where it is not significant ($p = 0.39$).
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{HelaBERT-small} & \multicolumn{5}{c}{HelaBERT-base} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+ & SA & OLD & NHP & STS & mean & SA & OLD & NHP & STS & mean \\
+\midrule
+mean view only & ${-}0.52$ & ${-}0.48$ & ${-}0.76$ & ${-}0.66$ & ${-}0.61^{*}$ & ${+}0.02$ & ${-}0.16$ & ${-}0.31$ & ${-}0.73$ & ${-}0.30$ \\
+attention view only & ${+}0.20$ & ${-}0.39$ & ${-}0.10$ & ${-}0.32$ & ${-}0.15$ & ${+}0.39$ & ${+}0.07$ & ${-}0.26$ & ${-}0.18$ & ${+}0.01$ \\
+random queries & ${-}0.22$ & ${-}0.23$ & ${-}0.50$ & ${-}1.57^{*}$ & ${-}0.63^{*}$ & ${+}0.57$ & ${-}0.21$ & ${-}0.32$ & ${-}2.30$ & ${-}0.57$ \\
+no token relations (pairs) & ${+}0.07$ & -- & ${-}1.69^{*}$ & ${-}5.90^{*}$ & ${-}2.51^{*}$ & ${+}0.46$ & -- & ${-}0.53$ & ${-}2.78^{*}$ & ${-}0.95^{*}$ \\
+\texttt{[CLS]} only & ${-}3.39^{*}$ & ${-}0.33$ & ${-}1.62^{*}$ & ${-}8.67^{*}$ & ${-}3.50^{*}$ & ${-}0.54$ & ${-}0.33$ & ${-}0.95$ & ${-}7.89$ & ${-}2.43^{*}$ \\
+queries not honest & ${-}0.49$ & ${-}0.31$ & ${-}0.16$ & ${-}0.76$ & ${-}0.43^{*}$ & ${+}0.12$ & ${+}0.05$ & ${+}0.03$ & ${-}6.00$ & ${-}1.45$ \\
+head trained further & ${-}0.22$ & ${-}0.16$ & ${-}0.60$ & ${-}0.66$ & ${-}0.41^{*}$ & ${+}0.24$ & ${+}0.35$ & ${-}0.40$ & ${-}5.82$ & ${-}1.41$ \\
+random start, trained & ${-}1.14$ & ${-}0.09$ & ${-}2.35$ & ${-}29.71^{*}$ & ${-}8.32^{*}$ & ${+}0.17$ & ${+}0.01$ & ${-}1.01$ & ${-}34.32^{*}$ & ${-}8.79^{*}$ \\
+best constant, trained & ${+}0.34$ & ${-}0.15$ & ${+}0.22$ & ${+}0.01$ & ${+}0.11$ & ${+}1.08$ & ${-}0.19$ & ${+}0.47$ & ${+}0.46$ & ${+}0.46$ \\
+tokens of three depths & ${+}0.28$ & ${-}0.50$ & ${-}0.34$ & ${-}0.14$ & ${-}0.17$ & -- & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{Ablations on Sinhala-GLUE: change of the test score when one part of our head is replaced (five runs, on STS with HelaBERT-base ten for \emph{best constant, trained}; $^{*}$ as in Table~\ref{tab:dp-main}). The runs of HelaBERT-base each have their own random start; one STS run of \emph{\texttt{[CLS]} only} broke down and is left out.}
+\label{tab:dp-parts}
+\end{table*}
+
+\paragraph{Few training rows.}
+Labelled Sinhala data are scarce, so we asked, before any of these runs, whether the lead grows when there are fewer labelled rows (Table~\ref{tab:dp-few}). It does: over the standard head it is 3.6 points with all rows (Table~\ref{tab:dp-seeds}), 5.8 with 1{,}000 and 9.9 with 250; without STS it is 0.9, 4.4 and 7.4. The default head does no better here than the standard one.
+The lead comes from the pooled views. A standard head that starts at the best constant prediction gains one point over the usual one, and ours is still 8.9 and 4.8 points ahead of it. The gap is widest on pairs of texts: with 250 rows the other heads stay near chance on NHP (50 to 53, two classes), while ours reaches 62.4.
+The same head trained from the best constant prediction is level or slightly better (0.8 points with 250 rows, $p = 0.06$, and 0.4 with 1{,}000, $p = 0.05$), as Eq.~\eqref{eq:dp-implied} predicts for runs of 500 steps.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lrrrrrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{7}{c}{250 training rows} & \multicolumn{7}{c}{1{,}000 training rows} \\
+\cmidrule(lr){2-8}\cmidrule(l){9-15}
+Task & Std. & Def. & Const. & Ours & $\Delta$ Std. & $\Delta$ Def. & $\Delta$ Const. & Std. & Def. & Const. & Ours & $\Delta$ Std. & $\Delta$ Def. & $\Delta$ Const. \\
+\midrule
+SA & 54.87 & 56.43 & 56.69 & \textbf{62.39} & ${+}7.52^{*}$ & ${+}5.96^{*}$ & ${+}5.71$ & 63.89 & 63.70 & 64.57 & \textbf{65.93} & ${+}2.04$ & ${+}2.23^{*}$ & ${+}1.37$ \\
+OLD & 69.84 & 71.57 & 72.49 & \textbf{75.06} & ${+}5.22^{*}$ & ${+}3.49^{*}$ & ${+}2.57^{*}$ & 77.03 & 78.22 & 79.15 & \textbf{79.44} & ${+}2.42^{*}$ & ${+}1.23^{*}$ & ${+}0.29$ \\
+NHP & 52.81 & 49.89 & 51.77 & \textbf{62.35} & ${+}9.54^{*}$ & ${+}12.46^{*}$ & ${+}10.58^{*}$ & 60.49 & 54.18 & 58.63 & \textbf{69.12} & ${+}8.63^{*}$ & ${+}14.94^{*}$ & ${+}10.49$ \\
+STS & 44.04 & 42.45 & 44.41 & \textbf{61.19} & ${+}17.15^{*}$ & ${+}18.74^{*}$ & ${+}16.78^{*}$ & 59.57 & 61.77 & 62.52 & \textbf{69.62} & ${+}10.05^{*}$ & ${+}7.85^{*}$ & ${+}7.10^{*}$ \\
+\midrule
+mean & 55.39 & 55.09 & 56.34 & \textbf{65.25} & ${+}9.86^{*}$ & ${+}10.16^{*}$ & ${+}8.91^{*}$ & 65.24 & 64.47 & 66.22 & \textbf{71.03} & ${+}5.79^{*}$ & ${+}6.56^{*}$ & ${+}4.81^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{HelaBERT-small with 250 and 1{,}000 training rows and 500 steps: test scores and the lead of our head (five runs, each with its own rows and random start; $^{*}$ as in Table~\ref{tab:dp-main}). \emph{Def.}: the default head at the better of its two learning rates; \emph{Const.}: the standard head that starts at the best constant prediction.}
+\label{tab:dp-few}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\definecolor{dpA}{HTML}{F47230}
+\definecolor{dpP}{HTML}{4A3AA7}
+\definecolor{dpV3}{HTML}{257DE0}
+\begin{axis}[scale only axis, width=6.3cm, height=4cm, xmode=log, log basis x=2, xmin=450, xmax=4440,
+  xtick={500,1000,2000,4000}, xticklabels={{500},{1{,}000},{2{,}000},{4{,}000}}, minor tick style={draw=none},
+  ymin=68, ymax=82, ytick distance=2, axis line style={black!25}, axis x line*=bottom, axis y line*=left,
+  tick style={black!25}, ticklabel style={font=\scriptsize, black!65}, label style={font=\scriptsize, black!65}, xlabel={training steps}, ylabel={test Spearman's $\rho$},
+  ymajorgrids, grid style={black!9}, every axis plot/.append style={line width=1pt, line join=round},
+  legend style={draw=none, fill=white, font=\scriptsize, at={(1,0.02)}, anchor=south east, row sep=-1pt}, legend cell align=left, reverse legend]
+\addplot[black!45, dotted, line width=0.7pt, forget plot] coordinates {(500,77.81) (4000,77.81)};
+\addplot[dpA, mark=square*, mark size=1.7pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(500,68.85) (1000,74.88) (2000,77.89) (4000,79.30)}; \addlegendentry{standard head}
+\addplot[dpP, mark=diamond*, mark size=2.4pt, mark options={fill=dpP, draw=white, line width=0.35pt}] coordinates {(500,73.77) (1000,76.32) (2000,77.86) (4000,79.26)}; \addlegendentry{default head}
+\addplot[dpV3, mark=*, mark size=1.8pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(500,77.81) (1000,78.76) (2000,79.67) (4000,80.68)}; \addlegendentry{dual pooling, solved (ours)}
+\end{axis}
+\end{tikzpicture}
+\caption{STS with HelaBERT-small, trained for 500 (the benchmark's five epochs) to 4{,}000 steps, each head at its own best learning rate (chosen on the development splits, means over five splits). Dotted: our head after 500 steps.}
+\label{fig:dp-length}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def. \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{SinBERT-small}} \\
+SA & 57.87 & 58.26 & \textbf{63.33} & ${+}5.46^{*}$ & ${+}5.07^{*}$ \\
+OLD & \textbf{81.75} & 81.59 & 81.60 & ${-}0.15$ & ${+}0.01$ \\
+NHP & 49.55 & 49.99 & \textbf{69.37} & ${+}19.82^{*}$ & ${+}19.38^{*}$ \\
+STS & 50.50 & 55.82 & \textbf{70.34} & ${+}19.83^{*}$ & ${+}14.52^{*}$ \\
+mean & 59.92 & 61.42 & \textbf{71.16} & ${+}11.24^{*}$ & ${+}9.74^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{XLM-R-base}} \\
+SA & \textbf{71.88} & 70.91 & 70.74 & ${-}1.14$ & ${-}0.17$ \\
+OLD & 82.88 & 82.41 & \textbf{83.06} & ${+}0.17$ & ${+}0.65$ \\
+NHP & 72.43 & 71.58 & \textbf{74.98} & ${+}2.73$ & ${+}3.62$ \\
+STS & 68.81 & 71.13 & \textbf{76.97} & ${+}7.93^{*}$ & ${+}5.84^{*}$ \\
+mean & 74.00 & 74.01 & \textbf{76.44} & ${+}2.42$ & ${+}2.49$ \\
+mean, all runs & 71.06 & 70.88 & \textbf{76.44} & ${+}5.38^{*}$ & ${+}5.55^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{The main comparison on two other encoders: test scores, five runs (15 for NHP with XLM-R-base), each with its own split and random start ($^{*}$ as in Table~\ref{tab:dp-main}). Runs that never left the level of a constant prediction are left out (with XLM-R-base one of the standard head on STS, and on NHP two of the standard and six of the default head), except in the last line. Differences are over the runs that both heads have.}
+\label{tab:dp-encoders}
+\end{table}
+
+\paragraph{Other encoders.}
+Nothing in the head is specific to HelaBERT, and its design never saw another encoder. On SinBERT-small (Table~\ref{tab:dp-encoders}) the picture is the same as on HelaBERT, only stronger. Averaged over the four tasks our head is 11.2 points ahead of the standard head and 9.7 ahead of the default head, and 8.4 and 8.2 without STS (all four significant).
+On the pairs of texts the usual heads get little out of this encoder in the benchmark's five epochs: on NHP, a task with two classes, they stay at chance (49.6 and 50.0), and on STS they reach 50.5 and 55.8, where our head reaches 69.4 and 70.3. On OLD, a single text with 6{,}000 training rows, the three are level. On XLM-R-base our head is ahead by 7.9 and 5.8 points on STS and level with the usual heads on the other tasks. The averages depend on how failed runs are counted. With all runs, as we had planned, they are 5.4 and 5.6 points, both significant. Without the runs that never left the level of a constant prediction they are 2.4 and 2.5; over all runs that are left this is significant, but not in our planned test over the runs that all four tasks share, of which only three are left for the standard and two for the default head. We therefore claim a better score on this encoder for STS only.
+On both encoders the head has to be solved or at least started well, and on XLM-R-base only solving will do: trained from the best constant prediction, our architecture is 2.9 points behind the solved head on average ($p = 0.02$).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\definecolor{dpV3}{HTML}{257DE0}
+\definecolor{dpA}{HTML}{F47230}
+\definecolor{dpP}{HTML}{4A3AA7}
+\begin{groupplot}[group style={group size=4 by 1, horizontal sep=0.9cm}, scale only axis, width=3.00cm, height=2.4cm, xmin=0, xmax=1000, xtick={0,250,500,750,1000}, xticklabels={0,250,500,750,{1{,}000}}, ymin=-3, ymax=106, ytick={0,25,50,75,100},
+  axis line style={black!25}, axis x line*=bottom, axis y line*=left, tick style={black!25}, ticklabel style={font=\scriptsize, black!65}, title style={font=\footnotesize, yshift=-3pt}, xlabel={training steps}, xlabel style={font=\scriptsize, black!65, yshift=3pt},
+  ymajorgrids, grid style={black!9}, every axis plot/.append style={const plot, line join=round}, legend style={draw=none, fill=none, font=\small, legend columns=-1, /tikz/every even column/.append style={column sep=0.5cm}}]
+\nextgroupplot[title={\strut HelaBERT-small (10 runs)}, ylabel={runs that learn (\%)}, ylabel style={font=\scriptsize, black!65, yshift=-4pt}, legend to name=dpnhpstart]
+\addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,100.0) (100,100.0) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)}; \addlegendentry{dual pooling, solved (ours)}
+\addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,10.0) (196,10.0) (200,30.0) (250,60.0) (300,70.0) (350,90.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)}; \addlegendentry{standard head}
+\addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,10.0) (200,30.0) (250,60.0) (300,90.0) (350,90.0) (392,90.0) (400,90.0) (450,90.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)}; \addlegendentry{default head}
+\nextgroupplot[title={\strut HelaBERT-base (5 runs)}]
+\addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,100.0) (100,100.0) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
+\addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,20.0) (100,20.0) (150,20.0) (196,40.0) (200,60.0) (250,60.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
+\addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,20.0) (196,40.0) (200,40.0) (250,80.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
+\nextgroupplot[title={\strut XLM-R-base (15 runs)}]
+\addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,93.3) (100,93.3) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
+\addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,6.7) (300,20.0) (350,33.3) (392,40.0) (400,40.0) (450,40.0) (500,60.0) (550,60.0) (588,60.0) (600,60.0) (650,60.0) (700,66.7) (750,66.7) (784,66.7) (800,66.7) (850,73.3) (900,80.0) (950,80.0) (980,80.0)};
+\addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,6.7) (350,6.7) (392,13.3) (400,13.3) (450,13.3) (500,13.3) (550,26.7) (588,33.3) (600,33.3) (650,33.3) (700,33.3) (750,40.0) (784,40.0) (800,53.3) (850,53.3) (900,53.3) (950,53.3) (980,53.3)};
+\nextgroupplot[title={\strut SinBERT-small (5 runs)}]
+\addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,100.0) (100,100.0) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
+\addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
+\addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
+\end{groupplot}
+\path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpnhpstart}} (group c4r1.north east);
+\end{tikzpicture}
+\caption{When do runs start to learn the pair task NHP? Share of the runs whose development score has left the level of a constant prediction for good, by training step (980 steps in all).}
+\label{fig:dp-nhp}
+\end{figure*}
+
+\paragraph{Runs that never start.}
+The failed runs on NHP do not break down, they never begin to learn (Figure~\ref{fig:dp-nhp}). Under the standard and the default head the runs stay on the level of a constant prediction for some time, up to step 500 on HelaBERT-small, 300 on HelaBERT-base and 900 on XLM-R-base. On XLM-R-base 10 of 30 runs end there, two of them after a short rise (Table~\ref{tab:dp-encoders} leaves out the other eight), and on SinBERT-small all ten. With our views all 70 runs on the four encoders are above it at the first evaluation, after 50 steps, whether the head is solved or not.
+The reason is what the head can read. Solved on the frozen encoders, a linear head on \texttt{[CLS]} gives every text the same label, with all four of them: \texttt{[CLS]} does not say whether headline and article belong together, and training first has to put it there. Our views say so from the start (66.6 to 72.5 on development rows without fine-tuning). A good start alone does not help: the standard head that starts at the best constant prediction fails in 9 of 15 runs on XLM-R-base.
+We had not looked for this. When we saw 5 of 10 failed runs under the usual heads against 0 of 10 under our views, we made ten new runs per head to test it, and found 5 of 20 against 0 of 20 (exact permutation test within the runs, $p = 0.06$). That is short of the level we had fixed, so we report the counts and claim no difference. Why HelaBERT always gets started and the other two do not is open.
+
+\paragraph{Learning rate and length of training.}
+The benchmark fine-tunes for five epochs at a learning rate of $2\cdot10^{-5}$, which favours a head that has little left to learn. We therefore gave the standard, the default and the published head and ours each its own best rate for the whole model
+($2\cdot10^{-5}$, $5\cdot10^{-5}$ or $10^{-4}$, chosen on the development splits). On STS all four prefer $10^{-4}$, and our lead shrinks from 13.2, 7.3 and 6.9 to 9.0, 4.0 and 3.8 points over the standard, the default and the published head. On NHP, SA and OLD, choosing the
+rate gains the trained heads nothing on the test set. Averaged over the four tasks, with every head at its best rate, our head stays 3.0 points ahead of the standard head, 1.6 ahead of the default head and 1.9 ahead of the published head (1.05, 0.82 and 1.23 without STS; all six $p < 0.02$ over the splits).
+The lead is therefore not an effect of the benchmark's learning rate, but part of the lead on STS is.
+On STS the trained heads are still improving when the benchmark stops, so we also trained up to eight times as long (Figure~\ref{fig:dp-length}). With 2{,}000 steps they reach what our head reaches with 500, and the lead at equal length falls to 1.8 points, with 4{,}000 steps to 1.4, which is no longer significant over the test rows ($p = 0.10$ and $0.09$). On STS our head thus mainly saves training: a quarter of the steps and, as it has to be solved and compares tokens in every step, about half the time.
+
+\paragraph{Runs that break down.}
+On STS with HelaBERT-base, fine-tuning sometimes breaks down: soon after the learning rate has reached its peak, the encoder gives the same state to every token of every text, and it stays that way. This is the known failure of fine-tuning BERT, traced to vanishing gradients early in training
+\citep{mosbach-etal-2021-stability}. In a run that we followed, the lower four layers stay intact, and each layer above them makes all tokens more alike by a factor of three to seven.
+Under our head this is rarer. Our first runs suggested it, so we tested it on 60 new pairs of development split and random start, with the tests fixed beforehand (development rows only). We count a run as collapsed if the spread of the [CLS] states over 100 development texts ends below 5\% of what it is before training.
+In complete runs the encoder collapsed in 2 of 60 runs with our head, in 9 with the standard head and in 13 with our own architecture trained from the best constant prediction (exact permutation test within the runs, $p = 0.007$).
+A few more encoders break down only partly. For each head the last scores fall into two groups with a wide gap between them, and by this count, which we had not planned, 3, 10 and 16 of the 60 runs are broken ($p = 0.008$).
+Most of this happens in the first 200 of the 500 steps, for which we compared more heads on the same 60 pairs. In these steps the encoder collapsed in 1 of 60 runs with our head,
+in 9 with the standard head, in 6 with the standard head that starts at the best constant prediction, and in 14 with our own architecture trained from there (exact permutation test within the runs, $p = 0.002$; exact McNemar tests with Holm's correction, $p = 0.002$ against the last and $p = 0.02$ against
+the standard head). Two further heads show what this takes. The standard head, solved and fixed like ours, collapsed in 10 runs, as often as the trained heads ($p = 1.0$), and our head, trained further from its solution, also in 10 ($p = 0.02$ against ours, after Holm's correction).
+So neither the solution nor the features protect the encoder alone; it takes both, with the head kept fixed. We do not know why. It is not that the encoder moves less: by step 38 its weights had moved as little under these two heads as under ours.
+Averaged over the 60 complete runs, the solved and the trained version of our head are level on the development rows (+0.9 for the solved one, 95\% interval $-0.6$ to $2.4$). In the 41 runs in which neither is broken by its last score, the trained one is 1.7 points ahead ($p < 0.001$, not planned), so it is the better choice if broken runs can be repeated.
+What the head reads decides what is left when the encoder does break down. From [CLS] alone a head can only predict a constant (Spearman correlations between $-7$ and $5$ on the development rows). With our architecture the score falls to between 66 and 73 instead, because the tokens of the two texts are also
+compared on the word embeddings, below the layers that collapse. In one such model these comparisons alone give the full score (71.0) and all other inputs together give 0.0; in a healthy run of the same head all other inputs together give 84.3 of 84.6.
+
+\paragraph{Cost.}
+Our head has between 4 thousand (OLD, HelaBERT-small) and 118 thousand parameters (SA, HelaBERT-base), against 593 thousand for the published one. On single texts it adds at most 4\% to the time of a forward pass. On pairs, where every token is compared
+with every token of the other text, it adds 22 to 43\% on HelaBERT-small and 7 to 9\% on HelaBERT-base. Solving it takes three passes over the training rows without gradients and three eigendecompositions. With it, a complete run of the benchmark takes 11 to 13\% longer than with the standard head on OLD and 1.5 to 2.3 times as long on pairs.
