@@ -222,7 +222,8 @@ def lab():
             count["runs with the repeat rule"] += 1
             count["... of them repeated"] += len(t) > 1
             count["... of them broken in the last attempt too"] += broken[-1]
-            if sorted(t) != list(range(len(t))) or not all(broken[:-1]) or broken[-1] and len(t) != 4:
+            most = 10 if file.startswith(("set8", "enc_ixl_main", "enc_mc4_main", "enc_xlm_main")) else 4        # at most three repeats, in later main comparisons nine (8.46)
+            if sorted(t) != list(range(len(t))) or not all(broken[:-1]) or broken[-1] and len(t) != most:
                 bad(file, model, task, head, "run", i, "attempts", sorted(t), "broken:", broken)
     for k, v in kept.items():
         for h, x in v.items():                                                    # a run that is missing here has to be in an older file, and fine
