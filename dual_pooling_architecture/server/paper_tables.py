@@ -123,15 +123,12 @@ def main_table(a, name="main.tex", models=MODELS, folders=FOLDERS, every=None):
 
 
 def merged(others, reps, first):
-    """Comparisons with our head from both trainers. An encoder and a head come from the harness if it has at least as many tasks for them as the lab; a difference never
-    mixes the two. Holm's correction is done again over all rows of a comparison. The lab's runs all count (first applies to the harness): on base STS, runs 5-9 were
-    added because the first five misled (8.22)."""
-    parts = [compare(f, "head_V3", others, reps, first if f is FOLDERS else 0) for f in (FOLDERS, LAB) if os.path.isdir(f[0])]
-    count = lambda rows, r: sum((x["model"], x["other"]) == (r["model"], r["other"]) for x in rows)           # noqa: E731
-    if len(parts) == 2:
-        parts = [r for r in parts[0] if count(parts[0], r) >= count(parts[1], r)] + [r for r in parts[1] if count(parts[1], r) > count(parts[0], r)]
-    else:
-        parts = parts[0]
+    """Comparisons with our head from both trainers. For an encoder and a head they come from the first source that has the most tasks for them: the harness, the runs with own starts
+    (the 20 new ones on base, 8.39), the older ones; a difference never mixes two of them. Holm's correction is done again over all rows of a comparison. The lab's runs all count
+    (first applies to the harness): on base STS, runs 5-9 were added because the first five misled (8.22)."""
+    sources = [compare(f, "head_V3", others, reps, first if f is FOLDERS else 0) for f in (FOLDERS, OWN, LAB) if os.path.isdir(f[0])]
+    rows = lambda s, m, h: [r for r in s if (r["model"], r["other"]) == (m, h)]                              # noqa: E731
+    parts = [r for m in MODELS for h in others for r in max((rows(s, m, h) for s in sources), key=len)]      # max: the first of the longest
     for h in others:
         some = [r for r in parts if r["other"] == h]
         for key in ("p_t", "p_b"):
