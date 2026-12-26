@@ -71,6 +71,11 @@ if ls v3/enc_*_main_long.jsonl > /dev/null 2>&1; then        # the other encoder
     run enc_zero.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base infoxlm_large --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_A head_P head_V1 --reps "$R"
     run enc_parts.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base infoxlm_large --base head_V3cls --show head_V3cls head_V3mean head_V3att head_V3rand head_V3norel head_V3seen head_V3train head_V3cold --reps "$R"
 fi
+if ls v3/set8_*_long.jsonl > /dev/null 2>&1; then        # batches of 8 at 1e-5, the settings that the benchmark's authors used for their public models (8.45, 8.46)
+    $LO v3/set8_*.jsonl v3/enc_own_1e5.jsonl v3/enc_own_xlm_1e5.jsonl --settings :b8:lr1e-05 --out outputs/S8 > $O/set8_runs.log
+    run set8.md final_tables.py outputs/S8 --models $HELA sinbert_small --show head_A head_P head_V1 --reps "$R"
+    run set8_claims.md claims.py outputs/S8 --reps "$R"
+fi
 [ -d outputs/S2 ] && CUDA_VISIBLE_DEVICES="" run which_start.md repo/dual_pooling_architecture/server/which_start.py --glue outputs/S2 --harness outputs/M outputs/V3 --paper v3/paper_*.jsonl --tex $O/which_start.tex        # solved or trained from the best constant (8.27)
 run length_sts.md repo/dual_pooling_architecture/server/length_report.py v3/lr_sts*.jsonl v3/len_*.jsonl --tex $O/sts_length.tex        # STS trained for longer (8.15)
 for m in $HELA; do

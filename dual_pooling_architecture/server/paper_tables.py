@@ -12,6 +12,7 @@ seeds.tex     another random start in every run: v3 minus each head; HelaBERT-ba
 start.tex     how the head starts x what it reads, with the same runs
 encoders.tex  six heads on the other encoders (plan 8.40, 8.41; broken runs repeated), with the number of runs that broke at the first attempt
 encoder_parts.tex  the parts of v3 there
+settings.tex  the usual heads and ours with the settings that the benchmark's authors used for their public models, batches of 8 at 1e-5 (plan 8.45, 8.46)
 A star: p < 0.05 in all planned tests (ablation_plan.md, section 8): for a cell, paired t over the runs and bootstrap over the test rows, each after Holm over the
 table; for a mean, the same two tests of the mean (8.5) and, if the tasks have different numbers of runs, a third one over all of them (8.22); for the paper's tasks the corrected t (8.6). What has no runs yet is left out.
 A dagger: one of the runs behind this score collapsed (one class for every test text; 8.17)."""
@@ -34,6 +35,7 @@ FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
 LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24); S3: without the runs of the larger encoders that collapsed at any time
                                                         # (8.26, third view: where the views differ, the least favourable one for our head)
 OWN, ENC = ["outputs/SB"], ["outputs/SE"]               # own starts: HelaBERT-small (runs 0-9) with the 20 new runs on base (8.39, 8.42), and the other encoders (8.40, 8.41); a broken run is replaced by its repeat
+SET8 = ["outputs/S8"]                                   # batches of 8 at 1e-5: the same encoders as in OWN, and SinBERT-small
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
 SEEDS = [("head_A", "Standard"), ("head_P", "Default"), ("head_V1", "Published dual"), ("head_V3clsz", "Standard, best const."),
@@ -196,6 +198,11 @@ def start_table(a):
         table(os.path.join(a.out, "start.tex"), "@{}lrrrrr@{}", "Head reads & " + " & ".join(TASKS.values()) + " & mean", body)
 
 
+def failed(parts):
+    """How many of these runs broke at the first attempt: they were repeated, or, where nothing is repeated, are broken themselves."""
+    return sum(bool(x.get("attempt") or x.get("broken")) for part in parts for x in part)
+
+
 def encoder_table(a):
     """The other encoders, one row per head: its scores, the lead of our head over it, and how many of its 20 runs broke at the first attempt (the scores are those of the repeats)."""
     rows, res, body = compare(ENC, "head_V3", [h for h, _ in ENC_HEADS[:-1]], a.reps, models=OTHERS), bootstrap.read(ENC, 0), []
@@ -213,7 +220,7 @@ def encoder_table(a):
         columns = list(zip(*(scores(c) for c in zip(*table_))))
         for (h, label), cells in zip(have, columns):
             lead = "" if h == "head_V3" else signed(*pool([by[m, h, t] for t in TASKS]))
-            body.append(rows_of([label, *cells, lead, str(sum(bool(x.get("attempt")) for part in runs[h] for x in part))]))
+            body.append(rows_of([label, *cells, lead, str(failed(runs[h]))]))
     if body:
         table(os.path.join(a.out, "encoders.tex"), "@{}lrrrrrrr@{}", " & ".join(["Head", *TASKS.values(), "mean", r"$\Delta$ Ours", "failed"]), body)
 
@@ -232,6 +239,27 @@ def encoder_parts(a):
             body.append(rows_of(line))
     if body:
         table(os.path.join(a.out, "encoder_parts.tex"), "@{}l" + "r" * len(models) + "@{}", " & ".join(["", *(OTHERS[m] for m in models)]), body)
+
+
+def settings_table(a):
+    """Six columns with the settings of the authors' public models: scores and the lead of our head; beside it the lead with the settings of the paper's text (the runs of seeds.tex and
+    encoders.tex), and the runs that broke at the first attempt."""
+    names = {**MODELS, **OTHERS}; vs = [h for h, _ in ENC_HEADS[:3]]                                            # noqa: E702
+    res, body = bootstrap.read(SET8, 0), []
+    models = [m for m in names if all(len(res.get((m, t), {}).get("head_V3", [{"runs": []}])[0]["runs"]) == 5 for t in TASKS)]
+    if not models:
+        return
+    here = {(r["model"], r["other"], r["task"]): r for r in compare(SET8, "head_V3", vs, a.reps, models=models)}
+    there = {(r["model"], r["other"], r["task"]): r for f in (OWN, ENC) if os.path.isdir(f[0]) for r in compare(f, "head_V3", vs, a.reps, models=models)}
+    for m in models:
+        have = [(h, label) for h, label in ENC_HEADS if all(len(res[m, t].get(h, [{"runs": []}])[0]["runs"]) == 5 for t in TASKS)]
+        heading(body, names[m], 9)
+        table_ = [[float(np.mean(list(runs_by_index(res[m, t][h][0]).values()))) for t in TASKS] for h, _ in have]
+        columns = zip(*(scores(c) for c in zip(*([*v, float(np.mean(v))] for v in table_))))
+        for (h, label), cells in zip(have, columns):
+            leads = ["" if h == "head_V3" else signed(*pool([d[m, h, t] for t in TASKS])) if all((m, h, t) in d for t in TASKS) else "--" for d in (here, there)]
+            body.append(rows_of([label, *cells, *leads, str(failed([res[m, t][h][0]["runs"] for t in TASKS]))]))
+    table(os.path.join(a.out, "settings.tex"), "@{}lrrrrrrrr@{}", " & ".join(["Head", *TASKS.values(), "mean", r"$\Delta$ Ours", r"$\Delta$, text", "failed"]), body)
 
 
 def paper_table(a):
@@ -321,6 +349,8 @@ def main():
     start_table(a)
     paper_table(a)
     few_table(a)
+    if os.path.isdir(SET8[0]):
+        settings_table(a)
     if os.path.isdir(ENC[0]):
         encoder_table(a)
         encoder_parts(a)

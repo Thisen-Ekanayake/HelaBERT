@@ -4,12 +4,14 @@
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S        ->  outputs/S/head_<head>/<model>/<task>/results.json and run<i>/test_predictions.json
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S2 --skip-failed helabert_base        the same without the failed runs of these encoders (ablation_plan.md 8.26)
     python lab_outputs.py v3/seeds_*.jsonl --out outputs/S3 --skip-failed helabert_base --skip-collapsed        ... and without their STS runs that collapsed later (last dev score below 0.2)
+    python lab_outputs.py v3/set8_*.jsonl --out outputs/S8 --settings :b8:lr1e-05        only the runs with batches of 8 at 1e-5 (tasks sts:b8:lr1e-05 and so on; 8.45, 8.46)
 
-Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate with test outputs are taken. Names as in the harness: a head X@50 becomes X_hlr1e-3, runs on N training
+Only runs on the Sinhala-GLUE tasks at the benchmark's learning rate and batch size (or, with --settings, at those) with test outputs are taken. Names as in the harness: a head X@50 becomes X_hlr1e-3, runs on N training
 rows with a fixed number of steps (task sts:250s500) get the ending _n250. The outputs in the records have five decimals, so a test
 Spearman is computed again from them; it has to agree with the recorded one to 1e-4. Written again from scratch each time. Without lab.py --retry the lab has no restart
 rule: the runs that the rule of the harness (best dev score below 0.4 on STS, below the best single-class score + 0.01 elsewhere) would have redone are counted.
-With --retry a run has several attempts in the file: the last one is taken, with --first-attempts the first one.
+With --retry a run has several attempts in the file: the last one is taken, with --first-attempts the first one. The field "broken" says whether the rule of --retry calls the run taken
+here broken (best dev score below that bar, or on STS a last dev score below 0.2).
 A constant prediction has Spearman 0 here, as in lab.py. In a failed run on STS the outputs may differ by less than their five decimals: there the recomputed score counts."""
 import argparse
 import json
@@ -45,12 +47,13 @@ def main():
     ap.add_argument("--skip-failed", nargs="*", default=[], help="encoders whose failed runs are left out")
     ap.add_argument("--skip-collapsed", action="store_true", help="with --skip-failed: also the runs on STS whose last dev score is below 0.2")
     ap.add_argument("--first-attempts", action="store_true", help="runs of lab.py --retry: the first attempt of every run instead of the last")
+    ap.add_argument("--settings", default="", help="runs with another batch size or learning rate, named by the ending of their task, for example :b8:lr1e-05")
     a = ap.parse_args()
     if os.path.isdir(a.out) and os.path.basename(os.path.normpath(a.out)).startswith("S"):
         shutil.rmtree(a.out)                                                      # only ever this script's own output
     cells, gold, bars = defaultdict(dict), {}, defaultdict(dict)
     for r in (json.loads(x) for f in a.files for x in open(f)):
-        few = re.fullmatch(r"(\w+)(?::(\d+)s\d+)?", r["task"])
+        few = re.fullmatch(r"(\w+)(?::(\d+)s\d+)?" + re.escape(a.settings), r["task"])
         if few and few[1] in LOADERS and "test_out" in r and not (a.first_attempts and r.get("attempt")):
             head = r["head"].replace("@50", "_hlr1e-3") + (f"_n{few[2]}" if few[2] else "")
             old = cells[r["model"], few[1], head].setdefault(r["run"], r)
@@ -80,7 +83,7 @@ def main():
             with open(os.path.join(folder, f"run{i}/test_predictions.json"), "w") as f:
                 json.dump({"pred": pred}, f)
             out.append({"run": i, "split_seed": 777 * i, "seed": r["seed"], "attempt": r.get("attempt", 0), "dir": f"run{i}", "test": {metric: test},
-                        "best_dev": {"step": r["step"], metric: r["dev"]}, "minutes": r["min"], "n_head_params": r["head_params"]})
+                        "best_dev": {"step": r["step"], metric: r["dev"]}, "broken": failed or task == "sts" and not r["last"] >= 0.2, "minutes": r["min"], "n_head_params": r["head_params"]})
         if not out:
             continue
         with open(os.path.join(folder, "results.json"), "w") as f:
