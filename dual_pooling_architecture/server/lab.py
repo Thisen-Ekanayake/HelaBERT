@@ -280,11 +280,15 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     start = {k: p.detach().clone() for k, p in net.head.named_parameters() if p.dim() == 2}
     seed_all(seed)
     order = torch.Generator().manual_seed(seed)                            # the same batches for every head
-    steps_epoch = math.ceil(len(tr) / 8) // 4                              # as the harness counts (8 x 4)
+    batch = getattr(a, "batch", 0) or BATCH
+    steps_epoch = math.ceil(len(tr) / 8) // (batch // 8)                   # as the harness counts (8 x 4)
     epochs = math.ceil(fixed_steps / steps_epoch) if fixed_steps else EPOCHS
     total = steps_epoch * epochs
     if fixed_steps:
         name += f"s{fixed_steps}"
+    eval_steps = task.eval_steps * BATCH // batch                          # dev is scored after as many examples as with 32
+    if batch != BATCH:
+        name += f":b{batch}"
     lr = getattr(a, "lr", 0) or LR
     if lr != LR:
         name += f":lr{lr:g}"
@@ -336,7 +340,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     for ep in range(epochs):
         perm = tr[torch.randperm(len(tr), generator=order).numpy()]
         for s in range(steps_epoch):
-            idx = perm[s * BATCH:(s + 1) * BATCH]
+            idx = perm[s * batch:(s + 1) * batch]
             for g in groups([len(task.ids[i]) for i in idx], a.budget):
                 y = torch.tensor(task.y[idx[g]], device="cuda")
                 with torch.autocast("cuda", dtype=torch.float16):
@@ -352,7 +356,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
                 avg.update()
             opt.zero_grad(set_to_none=True)
             step += 1
-            if step % task.eval_steps == 0:
+            if step % eval_steps == 0:
                 evaluate()
         if not getattr(a, "eval_steps_only", False) or ep + 1 == epochs:
             evaluate(epoch_end=True)                                        # as the harness does
@@ -486,6 +490,7 @@ def main():
     ap.add_argument("--steps", type=int, default=0, help="at least this many steps instead of 5 epochs")
     ap.add_argument("--eval-steps-only", action="store_true", help="score dev every 50 steps (STS: 38) and at the end, not after every epoch (few rows: 7 steps)")
     ap.add_argument("--lr", type=float, default=0, help="peak learning rate of the whole model instead of 2e-5 (not with --paper)")
+    ap.add_argument("--batch", type=int, default=BATCH, choices=[8, 16, 32], help="examples per step (not with --paper); the scripts of the benchmark use 8")
     ap.add_argument("--refit", default="", help="solve heads with a closed-form start again after these epochs, e.g. 1 or 1,2")
     ap.add_argument("--paper", nargs="?", const="test", choices=["test", "dry"], help="the paper's protocol for its four tasks")
     ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
@@ -521,7 +526,8 @@ def main():
         return
     for t, n in ((t, int(n)) for t in a.tasks.split(",") for n in a.n_train.split(",")):
         task = Task(t, tok, a.test)
-        a.n, t = n, t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "") + (f":lr{a.lr:g}" if a.lr not in (0, LR) else "")
+        a.n, t = n, (t + (f":{n}" if n else "") + (f"s{a.steps}" if a.steps else "") + (f":b{a.batch}" if a.batch != BATCH else "")
+                     + (f":lr{a.lr:g}" if a.lr not in (0, LR) else ""))
         for run in runs:
             seed = a.seed + run * a.seed_by_run
             for h, attempt in ((h, k) for h in a.heads.split(",") for k in range(a.retry + 1)):

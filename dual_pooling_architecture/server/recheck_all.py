@@ -200,9 +200,9 @@ def lab():
             elif key in seen:
                 count["runs that are in two files, identical"] += 1
             seen.setdefault(key, (file, r))
-            if "steps" in r and (file.startswith(("seeds", "paper")) or "attempt" in r):
+            if "steps" in r and (file.startswith(("seeds", "paper", "enc_")) or "attempt" in r):
                 steps[r["model"], r["task"]].add(r["steps"])
-            if (file.startswith("seeds") or "attempt" in r) and r["seed"] != 1000 + r["run"] + 10000 * r.get("attempt", 0):
+            if (file.startswith(("seeds", "enc_")) or "attempt" in r) and r["seed"] != 1000 + r["run"] + 10000 * r.get("attempt", 0):
                 bad(where, "seed is not 1000 + run")
             if "attempt" in r:
                 tries[file, r["model"], r["task"], r["head"]].setdefault(r["run"], {})[r["attempt"]] = r
