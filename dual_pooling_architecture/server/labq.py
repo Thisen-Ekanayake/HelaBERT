@@ -4,7 +4,11 @@
 A line is "<name> <lab.py arguments>"; the job writes v3/<name>.jsonl and v3/logs/<name>.log. Two lines with the same
 name never run at the same time (they would compute the same missing runs twice). lab.py skips runs its output already holds, so after a crash or reboot the same command goes on where it stopped. Finished jobs (exit code 0)
 are listed in v3/labq.done with a hash of the line; failed ones are retried once. touch v3/LABSTOP: start nothing new.
-A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate, and run_queue.lab_need).
+A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate, and run_queue.lab_need) and the
+server has enough main memory left (run_queue.lab_ram_mib).
+One queue program at a time. It can be stopped and started again while jobs run: it finds them by their --out and waits for
+them; when such a job has ended, its line is called once more, which finds nothing to do or does what is missing.
+Start it with labq.sh, which starts it again if it crashes.
 """
 import argparse
 import fcntl
@@ -36,6 +40,21 @@ class Adopted:
         return None if os.path.exists(f"/proc/{self.pid}") else -1
 
 
+def running_jobs():
+    """{pid: name} of the jobs of this folder that run already: an earlier queue program started them."""
+    jobs = {}
+    for pid in run_queue.runners(run_queue.LAB):
+        try:
+            with open(f"/proc/{pid}/cmdline") as f:
+                cmd = f.read().split("\0")
+            out = cmd[cmd.index("--out") + 1]
+        except (OSError, ValueError, IndexError):                                       # it has just ended
+            continue
+        if os.path.realpath(os.path.dirname(out)) == os.path.realpath(V3):
+            jobs[pid] = os.path.basename(out).removesuffix(".jsonl")
+    return jobs
+
+
 def key(line):
     return hashlib.md5(" ".join(line.split()).encode()).hexdigest()[:12]
 
@@ -43,10 +62,17 @@ def key(line):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jobs", type=int, default=2)
-    ap.add_argument("--adopt", default="", help="jobs already running, as name:pid,name:pid; they take up slots")
+    ap.add_argument("--gap", type=float, default=180, help="seconds before a second job starts beside another, which has its memory by then")
     a = ap.parse_args()
-    ext = [x.split(":") for x in a.adopt.split(",") if x]
-    running, tries, idle = {f"pid{pid}": (Adopted(pid), name) for name, pid in ext}, {}, 0
+    only = open(os.path.join(V3, "labq.lock"), "w")                                     # its jobs do not inherit it
+    try:
+        fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("another queue program is running")
+        return
+    running, tries, idle, waits, last = {f"pid{pid}": (Adopted(pid), name) for pid, name in running_jobs().items()}, {}, 0, None, 0.0
+    for p, name in running.values():
+        say(f"found running: {name} (pid {p.pid})")
     while True:
         for k, (p, name) in list(running.items()):
             if p.poll() is not None:
@@ -63,10 +89,16 @@ def main():
         stop = os.path.exists(os.path.join(V3, "LABSTOP"))
         while len(running) < a.jobs and not stop:
             line = next((x for x in todo if x.split()[0] not in {n for _, n in running.values()}), None)
-            if line is None:
+            if line is None or (running and time.time() - last < a.gap):
                 break
             name, args = line.split(None, 1)
-            need = run_queue.lab_need(args.split())
+            need, ram = run_queue.lab_need(args.split()), run_queue.lab_ram_mib(args.split())
+            if run_queue.free_ram_mib() < ram:
+                if waits != name:
+                    say(f"{name} waits for main memory: {run_queue.free_ram_mib()} of {ram} MiB")
+                waits = name
+                time.sleep(20)
+                break
             gate = open(run_queue.GATE, "w")
             fcntl.flock(gate, fcntl.LOCK_EX)                                            # closed again when the job has started
             if run_queue.free_gpu_mib() - run_queue.promised_mib() < need:
@@ -80,6 +112,7 @@ def main():
             running[k] = (subprocess.Popen([sys.executable, LAB, "--out", os.path.join(V3, f"{name}.jsonl")]
                                            + args.split(), stdout=log, stderr=subprocess.STDOUT, cwd=DP), name)
             gate.close()
+            waits, last = None, time.time()
             say(f"start {line}")
         idle = 0 if running or (todo and not stop) else idle + 1
         if idle > 360 or (stop and not running):                                    # an hour with nothing to do

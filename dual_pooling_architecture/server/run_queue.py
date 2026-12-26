@@ -215,15 +215,29 @@ def lab_need(words):
     return need if budget >= 8192 else round(fixed + (need - fixed) * budget / 8192) + 800
 
 
+def lab_ram_mib(words):
+    """Main memory that must be free before a job of lab.py starts: what it takes at most (measured: 2.6 GB, with info-XLM-Large about 6) and more than 3 GB for the other users of the server."""
+    return 9000 if "--best-on-cpu" in words else 6000
+
+
+def free_ram_mib():
+    with open("/proc/meminfo") as f:
+        return next(int(x.split()[1]) for x in f if x.startswith("MemAvailable:")) // 1024
+
+
 def runners(pattern=RUNNER):
     return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", pattern], capture_output=True, text=True).stdout.split()
 
 
 def promised_mib():
-    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB, lab_need) minus what it holds already."""
-    out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                         capture_output=True, text=True, timeout=60).stdout
-    held = {p.strip(): int(m) for p, m in (row.split(",") for row in out.strip().splitlines())}
+    """GPU memory that the running jobs may still take: what each one needs (NEED_MIB, lab_need) minus what it holds already.
+    If nvidia-smi does not answer (the server hangs), more than any card has, so that nothing is started."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=60).stdout
+        held = {p.strip(): int(m) for p, m in (row.split(",") for row in out.strip().splitlines())}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 10 ** 6
     total = 0
     for pattern in (RUNNER, LAB):
         for pid in runners(pattern):
