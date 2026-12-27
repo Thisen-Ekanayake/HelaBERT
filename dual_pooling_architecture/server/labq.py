@@ -8,7 +8,8 @@ A job starts only when the GPU has room for it beside the jobs of run_queue.py (
 server has enough main memory left (run_queue.lab_ram_mib).
 One queue program at a time. It can be stopped and started again while jobs run: it finds them by their --out and waits for
 them; when such a job has ended, its line is called once more, which finds nothing to do or does what is missing.
-Start it with labq.sh, which starts it again if it crashes.
+Start it with labq.sh, which starts it again if it crashes. After a reboot resume.sh (cron, every 5 minutes) starts labq.sh if labq.py --pending says so (exit code 0: no queue
+program runs and a job is left that has not failed four times). To pause the queue use LABSTOP; a killed queue program would come back.
 """
 import argparse
 import fcntl
@@ -59,17 +60,36 @@ def key(line):
     return hashlib.md5(" ".join(line.split()).encode()).hexdigest()[:12]
 
 
+def finished():
+    path = os.path.join(V3, "labq.done")
+    return {x.split()[0] for x in open(path) if x.strip()} if os.path.exists(path) else set()
+
+
+def jobs_in_file():
+    return [x.strip() for x in open(os.path.join(V3, "labq.txt")) if x.strip() and not x.startswith("#")]
+
+
+def pending():
+    """Is there a job left for a new queue program? One that failed in both tries of two queue programs is not called again."""
+    log = os.path.join(V3, "logs/labq.log")
+    text = open(log).read() if os.path.exists(log) else ""
+    return not os.path.exists(os.path.join(V3, "LABSTOP")) and any(key(x) not in finished() and text.count(f"] FAIL {x.split()[0]} (") < 4 for x in jobs_in_file())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--gap", type=float, default=180, help="seconds before a second job starts beside another, which has its memory by then")
+    ap.add_argument("--pending", action="store_true", help="only tell whether a queue program is missing: exit code 0 if none runs and a job is left")
     a = ap.parse_args()
     only = open(os.path.join(V3, "labq.lock"), "w")                                     # its jobs do not inherit it
     try:
         fcntl.flock(only, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         print("another queue program is running")
-        return
+        sys.exit(1 if a.pending else 0)
+    if a.pending:
+        sys.exit(0 if pending() else 1)
     running, tries, idle, waits, last = {f"pid{pid}": (Adopted(pid), name) for pid, name in running_jobs().items()}, {}, 0, None, 0.0
     for p, name in running.values():
         say(f"found running: {name} (pid {p.pid})")
@@ -82,10 +102,8 @@ def main():
                 if p.returncode == 0:
                     with open(os.path.join(V3, "labq.done"), "a") as f:
                         f.write(f"{k} {name}\n")
-        done = {x.split()[0] for x in open(os.path.join(V3, "labq.done"))} if os.path.exists(
-            os.path.join(V3, "labq.done")) else set()
-        lines = [x.strip() for x in open(os.path.join(V3, "labq.txt")) if x.strip() and not x.startswith("#")]
-        todo = [x for x in lines if key(x) not in done and key(x) not in running and tries.get(key(x), 0) < 2]
+        done = finished()
+        todo = [x for x in jobs_in_file() if key(x) not in done and key(x) not in running and tries.get(key(x), 0) < 2]
         stop = os.path.exists(os.path.join(V3, "LABSTOP"))
         while len(running) < a.jobs and not stop:
             line = next((x for x in todo if x.split()[0] not in {n for _, n in running.values()}), None)

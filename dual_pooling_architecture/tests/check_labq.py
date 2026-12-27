@@ -1,5 +1,6 @@
 """The queue of lab.py jobs (server/labq.py, labq.sh), with stand-ins for lab.py and nvidia-smi in a temporary folder: a silent nvidia-smi and little main memory start nothing and
-crash nothing; after a crash the queue goes on by itself, waits for the job that still runs and starts nothing twice; a second queue program ends at once.   python check_labq.py   (about a minute)"""
+crash nothing; after a crash the queue goes on by itself, waits for the job that still runs and starts nothing twice; a second queue program ends at once; after a reboot the watchdog
+(server/resume.sh) starts it again, but only if it does not run, is not paused and has work left.   python check_labq.py   (about a minute)"""
 import os
 import signal
 import subprocess
@@ -110,9 +111,47 @@ def main():
                 f.write(line.format("four", 1) + "\n")
             assert wait(lambda: "four waits for main memory: 500 of 6000 MiB" in read("logs/labq.log")), read("logs/labq.log")
             assert "four" not in read("calls.txt")
-        finally:
+            # 6. the watchdog. The queue runs: nothing happens
+            write(os.path.join(server, "resume.sh"), open(os.path.join(SERVER, "resume.sh")).read())
+            write(os.path.join(dp, "env.sh"), "")
+            os.makedirs(os.path.join(dp, "venv/bin"))
+            os.makedirs(os.path.join(dp, "logs"))
+            os.symlink(os.path.join(dp, "bin/python3"), os.path.join(dp, "venv/bin/python"))
+            boot = lambda: real(["bash", os.path.join(server, "resume.sh")], env={**env, "MOUNT": "/", "LOCK": os.path.join(dp, "lock")}, timeout=30, check=True)      # noqa: E731
+            starts = lambda: open(os.path.join(dp, "logs/resume.log")).read().count("starting labq.sh") if os.path.exists(os.path.join(dp, "logs/resume.log")) else 0      # noqa: E731
+            assert wait(lambda: queue()), "no queue program"
+            boot()
+            assert starts() == 0 and len(queue()) == 1, "a second queue was started"
+            # a reboot: everything is gone; paused, or without a GPU, it stays so
             os.killpg(shell.pid, signal.SIGKILL)
-    print("ok: the queue starts nothing blindly, survives a crash and starts nothing twice")
+            assert wait(lambda: not queue())
+            for f in ("v3/LABSTOP", "silent"):
+                write(os.path.join(dp, f), "")
+                boot()
+                assert starts() == 0 and not queue(), f
+                os.remove(os.path.join(dp, f))
+            # then it comes back once, does the job that is left, and has nothing more to do
+            os.remove(os.path.join(dp, "low"))
+            boot()
+            assert wait(lambda: len(queue()) == 1) and starts() == 1, "not started after the reboot"
+            boot()
+            assert starts() == 1, "started twice"
+            assert wait(lambda: "done four" in read("logs/labq.log"), 40), read("logs/labq.log")
+            real(["pkill", "-KILL", "-f", server + "/labq"])
+            boot()
+            assert starts() == 1 and not queue(), "started without work"
+            # a job that failed four times is not tried for ever
+            with open(os.path.join(v3, "labq.txt"), "a") as f:
+                f.write(line.format("five", 1) + "\n")
+            with open(os.path.join(v3, "logs/labq.log"), "a") as f:
+                f.write("[x] FAIL five (exit 1)\n" * 4)
+            boot()
+            assert starts() == 1 and not queue(), "a failing job started the queue again"
+        finally:
+            real(["pkill", "-KILL", "-f", server + "/labq"])
+            if shell.poll() is None:
+                os.killpg(shell.pid, signal.SIGKILL)
+    print("ok: the queue starts nothing blindly, survives a crash and a reboot and starts nothing twice")
 
 
 if __name__ == "__main__":
