@@ -82,8 +82,10 @@ def compare(folders, ref, others, reps, first=0, models=MODELS):
 
 
 def table(path, spec, head, body):
+    """head: the line above the first rule; None if body brings its own"""
+    top = f"{head} \\\\\n\\midrule\n" if head else ""
     with open(path, "w") as f:
-        f.write(f"\\begin{{tabular}}{{{spec}}}\n\\toprule\n{head} \\\\\n\\midrule\n" + "\n".join(body) + "\n\\bottomrule\n\\end{tabular}\n")
+        f.write(f"\\begin{{tabular}}{{{spec}}}\n\\toprule\n{top}" + "\n".join(body) + "\n\\bottomrule\n\\end{tabular}\n")
     print(f"\n% {path}\n" + open(path).read(), end="")
 
 
@@ -204,25 +206,27 @@ def failed(parts):
 
 
 def encoder_table(a):
-    """The other encoders, one row per head: its scores, the lead of our head over it, and how many of its 20 runs broke at the first attempt (the scores are those of the repeats)."""
-    rows, res, body = compare(ENC, "head_V3", [h for h, _ in ENC_HEADS[:-1]], a.reps, models=OTHERS), bootstrap.read(ENC, 0), []
+    """The other encoders, two side by side: for every head its scores, the lead of our head over it, and how many of its 20 runs broke at the first attempt (the scores are those of the repeats)."""
+    rows, res, body, blocks = compare(ENC, "head_V3", [h for h, _ in ENC_HEADS[:-1]], a.reps, models=OTHERS), bootstrap.read(ENC, 0), [], []
     by = {(r["model"], r["other"], r["task"]): r for r in rows}
     for m, name in OTHERS.items():
         runs = {h: [res[m, t][h][0]["runs"] for t in TASKS if h in res.get((m, t), {})] for h, _ in ENC_HEADS}
-        have = [(h, label) for h, label in ENC_HEADS if len(runs[h]) == len(TASKS) and all(len(x) == 5 for x in runs[h])]
-        if "head_V3" not in dict(have):
+        have = [h for h, _ in ENC_HEADS if len(runs[h]) == len(TASKS) and all(len(x) == 5 for x in runs[h])]
+        if "head_V3" not in have:
             continue
-        heading(body, name, 8)
         table_ = []
-        for h, _ in have:
+        for h in have:
             v = [float(np.mean(list(runs_by_index(res[m, t][h][0]).values()))) for t in TASKS]
             table_.append([*v, float(np.mean(v))])
-        columns = list(zip(*(scores(c) for c in zip(*table_))))
-        for (h, label), cells in zip(have, columns):
-            lead = "" if h == "head_V3" else signed(*pool([by[m, h, t] for t in TASKS]))
-            body.append(rows_of([label, *cells, lead, str(failed(runs[h]))]))
+        columns = zip(*(scores(c) for c in zip(*table_)))
+        blocks.append((name, {h: [*cells, "" if h == "head_V3" else signed(*pool([by[m, h, t] for t in TASKS])), str(failed(runs[h]))] for h, cells in zip(have, columns)}))
+    for k in range(0, len(blocks), 2):
+        two = blocks[k:k + 2]
+        body += ([r"\midrule"] if body else []) + [rows_of(["", *(rf"\multicolumn{{7}}{{c}}{{{name}}}" for name, _ in two)]), "".join(rf"\cmidrule(lr){{{2 + 7 * i}-{8 + 7 * i}}}" for i in range(len(two))),
+                                                   rows_of(["Head", *([*TASKS.values(), "mean", r"$\Delta$ Ours", "f."] * len(two))]), r"\midrule"]
+        body += [rows_of([label, *(c for _, block in two for c in block.get(h, ["--"] * 7))]) for h, label in ENC_HEADS if any(h in block for _, block in two)]
     if body:
-        table(os.path.join(a.out, "encoders.tex"), "@{}lrrrrrrr@{}", " & ".join(["Head", *TASKS.values(), "mean", r"$\Delta$ Ours", "failed"]), body)
+        table(os.path.join(a.out, "encoders.tex"), "@{}l" + "rrrrrrr" * min(2, len(blocks)) + "@{}", None, body)
 
 
 def encoder_parts(a):
