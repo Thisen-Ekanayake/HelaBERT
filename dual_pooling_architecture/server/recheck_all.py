@@ -13,6 +13,7 @@ Harness runs (RESULTS/outputs/<tier>/<head>/<model>/<task>/):
 Lab runs (RESULTS/v3/lab/*.jsonl):
   - the test score again from the saved outputs (five decimals), for the paper's tasks from the saved labels and predictions
   - best and last dev score again from the curve; the same number of steps for all heads; the same test labels for all heads of a split; a run in two files must be the same run
+  - runs of lab.py --dev-out: an output for every held-out row; the best dev score again from them where one checkpoint made them all
   - runs of lab.py --retry (field attempt): seed 1000 + run + 10,000 x attempt; every replaced attempt really broken, every kept one not (or the fourth); the same runs for all heads of a file
 Everything that is not as it should be is listed, the exit code is then 1."""
 import csv
@@ -183,6 +184,17 @@ def lab():
                     worst = max(worst, abs(again - r["test"]))
                     if abs(again - r["test"]) > 2e-4:
                         bad(where, "test", r["test"], "but from the outputs", again)
+            if "dev_out" in r:
+                y = train_test_split(TRAIN[task], test_size=0.2, random_state=777 * r["run"])[1]
+                z = np.array(r["dev_out"], float)
+                count["lab runs with outputs for the held-out rows"] += 1
+                if len(z) != len(y) or not np.isfinite(z).all() or not set(r["dev_out_steps"]) <= {c[0] for c in curve}:
+                    bad(where, len(z), "outputs for", len(y), "held-out rows, checkpoints", r["dev_out_steps"])
+                elif set(r["dev_out_steps"]) == {r["step"]}:                  # one checkpoint for both halves and for the run: then it is the best dev score
+                    count["... of them with one checkpoint, dev score checked"] += 1
+                    again = stats.spearmanr(y, z[:, 0])[0] if task == "sts" else f1_score(y, [LABELS[task][k] for k in z.argmax(1)], average="macro")
+                    if abs(again - r["dev"]) > 2e-4 and not (task == "sts" and z.std() < 1e-3):
+                        bad(where, "dev", r["dev"], "but from the outputs for the held-out rows", again)
             if paper:
                 count["lab runs of the paper's tasks"] += 1
                 again = f1_score(r["gold"], r["pred"], average="macro")
@@ -222,7 +234,7 @@ def lab():
             count["runs with the repeat rule"] += 1
             count["... of them repeated"] += len(t) > 1
             count["... of them broken in the last attempt too"] += broken[-1]
-            most = 10 if file.startswith(("set8", "enc_ixl_main", "enc_mc4_main", "enc_xlm_main")) else 4        # at most three repeats, in later main comparisons nine (8.46)
+            most = 10 if file.startswith(("set8", "base40", "enc_ixl_main", "enc_mc4_main", "enc_xlm_main")) else 4        # at most three repeats, in later main comparisons nine (8.46, 8.47)
             if sorted(t) != list(range(len(t))) or not all(broken[:-1]) or broken[-1] and len(t) != most:
                 bad(file, model, task, head, "run", i, "attempts", sorted(t), "broken:", broken)
     for k, v in kept.items():

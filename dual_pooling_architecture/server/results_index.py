@@ -49,6 +49,8 @@ LAB = [
         ("seeds_c1", "the well-started standard head on small"), ("seeds_z1", "the two well-started heads on base")]),
     ("Is it the pooling on HelaBERT-base, too? Twenty new runs per task (test)", "8.39", "document 6.1 and 6.3, paper Tables `dp-seeds` and `dp-start`", [
         ("base20_*", "v3 and the heads with an equally good start"), ("base20b_*", "standard, default and published head on the same runs"), ("base20c_*", "v3's architecture with a random start on the same runs (plan 8.42)")]),
+    ("The same question again, a second experiment with forty new runs per task (test)", "8.47", "document 6.3, paper section `A new random start in every run`", [
+        ("base40_*", "the well-started standard head, v3's architecture from the same start, v3; also with outputs for the rows held out for dev")]),
     ("Parts of the head on HelaBERT-base (test)", "8.24", "document 6.3, paper Table `dp-parts`", [
         ("seeds_c2, seeds_c3", "mean views only; standard and default head with 50 times the rate"), ("seeds_c4, seeds_c5", "[CLS] alone, one view, random attention, random start"),
         ("seeds_c6", "no token comparisons (pairs only)"), ("seeds_c7", "queries that have seen the label; trained along")]),
@@ -96,13 +98,13 @@ OTHER = [
         ("which_start.*", "solve the head or train it? (implied penalty)"), ("learnt.tex, nhp_start.*", "what the encoder learns; when runs on NHP start to learn"), ("movement.md, stability.md, runs.md", "movement of the head; broken runs; restarts and times"),
         ("cluster_*.txt", "test rows that share a text (SA)"), ("recheck_main.txt, recheck_all.txt, recheck_seeds.txt", "**the recheck of 25 December**: scores and tests again from the raw predictions with independent code"),
         ("paper_tables.log", "log of `paper_tables.py`"), ("tex/*.tex", "the LaTeX tables of the paper section")]),
-    ("dual_pooling/v3/lab_dev", "Analyses: why it works (dev rows only), and the outputs of the planned tests of 8.39 to 8.46 (`eval_*`, `released_models*`: test rows)", [
+    ("dual_pooling/v3/lab_dev", "Analyses: why it works (dev rows only), and the outputs of the planned tests of 8.39 to 8.47 (`eval_*`, `released_models*`: test rows)", [
         ("zero_path_*, zero_start_frozen.txt", "a head trained from zero follows the ridge path (Proposition 10; document 1.1)"), ("hidden_noise_sts.txt, random_start_noise.txt", "what a random start leaves behind in a head (Proposition 6)"),
         ("intercept_sts.jsonl, seeds_sts.jsonl, start_sts_small_dev.jsonl, start_size.jsonl, standard_from_zero.jsonl", "start of the head: intercept, size, seed (plan 8.19 to 8.21)"),
         ("candidates_*", "trained heads with a good start against the solved one (plan 8.21; document 5)"), ("well_started*.jsonl, long_small.jsonl", "a good start for the other heads (plan 8.25, 8.28)"),
         ("collapse_*, stability_831/*", "how and how often the encoder collapses on STS (plan 8.29 to 8.33, 8.35; document 6.8)"), ("start_830/*", "a start between solved and constant (plan 8.30)"), ("groups_834/*", "solving with whole articles left out, SA (plan 8.34)"),
         ("implied_penalty/*", "cost of the implied penalty per encoder (plan 8.35)"), ("again_836/*", "solving once more after training (plan 8.36)"), ("learn_837/*", "what the encoder learns on OLD, NHP and SA (plan 8.37)"),
-        ("start_838/*", "solved heads on the untouched encoders (plan 8.38)"), ("eval_base20*", "HelaBERT-base, 20 new runs: output of the planned analysis (plan 8.39)"), ("eval_encoders*", "SinBERT and the other encoders: output of the planned analysis (plan 8.40, 8.41, 8.44)"), ("eval_set8*", "HelaBERT with the settings of the benchmark's authors: output of the planned analysis (plan 8.46)"), ("eval_settings*, released_models*", "the settings of the benchmark's authors: output of the planned analysis; test scores of their public fine-tuned models (plan 8.45)"), ("encoder_checks/*", "are the public encoders trained? masked words, tokenizers, weights (plan 8.40, 8.44)"), ("checks_dbf205d/*", "outputs of the GPU tests for this version of the code")]),
+        ("start_838/*", "solved heads on the untouched encoders (plan 8.38)"), ("eval_base20*", "HelaBERT-base, 20 new runs: output of the planned analysis (plan 8.39)"), ("eval_base40*", "HelaBERT-base, the second experiment with 40 new runs: output of the planned analysis (plan 8.47)"), ("eval_encoders*", "SinBERT and the other encoders: output of the planned analysis (plan 8.40, 8.41, 8.44)"), ("eval_set8*", "HelaBERT with the settings of the benchmark's authors: output of the planned analysis (plan 8.46)"), ("eval_settings*, released_models*", "the settings of the benchmark's authors: output of the planned analysis; test scores of their public fine-tuned models (plan 8.45)"), ("encoder_checks/*", "are the public encoders trained? masked words, tokenizers, weights (plan 8.40, 8.44)"), ("checks_dbf205d/*", "outputs of the GPU tests for this version of the code")]),
     ("dual_pooling/v3", "Cost", [("cost.md, cost_runs.jsonl", "parameters, operations and time of the heads; time of complete runs (document 6.7)"), ("cost_before_dbf205d.md", "the same before the code was made faster")]),
     ("dual_pooling/v3/paper", "The paper section (its result is `dual_pooling_architecture/dual_pooling_v3.tex`)", [
         ("method.tex, results_draft.tex", "**the text: edit here**"), ("build.sh, fill_tex.py, m.tex", "build it"), ("section.tex, dual_pooling_v3.pdf", "the built section and a preview"), ("tables/*.tex", "the tables and figures it takes in")]),
@@ -113,7 +115,7 @@ TOOLS = [("overview.py", "the table of section 0 of the document (every setting 
          ("rep_table.py, both_table.py, base_mean.py, base_sts.py, pairs.py, raw_p.py", "tables with own starts (document 6.1, 6.3)"), ("enc_rows.py, enc_table.py, encoder_table.py", "other encoders (6.6)"), ("few_table.py", "few rows (6.4)"),
          ("auto_table.py", "the version that chooses its start (6.3)"), ("nhp_start.py, learnt_table.py", "figure and table of what the encoder learns"), ("cluster_check.py", "rows that share a text (6.9)"),
          ("eval_*.py", "one per plan section: the planned analysis, written before the runs"), ("broken_by_score.py, stuck.py, when.py, family.py, hidden_collapse.py", "broken runs on STS (6.8)"),
-         ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, eval_encoders.py, eval_settings.py", "the new runs on base, on the other encoders and with the settings of the benchmark's authors (plan 8.39, 8.40, 8.45)"),
+         ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, eval_base40.py, eval_encoders.py, eval_settings.py", "the new runs on base, on the other encoders and with the settings of the benchmark's authors (plan 8.39, 8.47, 8.40, 8.45)"),
          ("abl_ci.py, base_means.py, d11.py, intercept_report.py, progress.py, report_*.py, start_report.py", "short reports used during the work"), ("run_doc_example.py, same_as_old.py, fast/*", "checks of the code"),
          ("backup.sh, srv, srvbg, srsync, waitmore, wlog, after_lane.sh, known_hosts", "work with the server")]
 SKIP = ("index.md",)
@@ -215,13 +217,13 @@ def build():
         if t not in dict(TIERS):
             problems.append(f"tier {t} has no description")
     L += ["", f"## 4. Raw runs of our own trainer: `dual_pooling/v3/lab/` ({size('dual_pooling/v3/lab'):.0f} MB)", "",
-          "One JSON line per run, written by `server/lab.py` (same protocol, 4 to 5 times faster; `labq.txt` has the calls). Files `seeds_*`, `base20*` and `enc_*`: own random start in every run (seed 1000 + run); all others: seed 777, or the paper's five seeds. "
+          "One JSON line per run, written by `server/lab.py` (same protocol, 4 to 5 times faster; `labq.txt` has the calls). Files `seeds_*`, `base20*`, `base40_*`, `set8_*` and `enc_*`: own random start in every run (seed 1000 + run); all others: seed 777, or the paper's five seeds. "
           "Ending of a task: `:250s500` = 250 training rows and 500 steps, `:lr5e-05` = learning rate, `:b8` = batches of 8 instead of 32, `:paper` / `:paper-e1` = the paper's settings with all epochs / one epoch.", ""]
     for title, plan, where, rows in LAB:
         got = [x for x in (lab_row(p, w) for p, w in rows) if x]
         if got:
             L += [f"**{title}.** Plan {plan}; used in {where}.", "", "| file | what | encoder | tasks | heads | runs | records | scores |", "|---|---|---|---|---|---|---|---|"] + got + [""]
-    L += ["Fields of a record: `dev` best dev score, `step` its step, `last` last dev score, `curve` all of them, `steps` length of the run, `test` test score of the best checkpoint, `test_out` its outputs, "
+    L += ["Fields of a record: `dev` best dev score, `step` its step, `last` last dev score, `curve` all of them, `steps` length of the run, `test` test score of the best checkpoint, `test_out` its outputs, `dev_out` outputs for the rows held out for dev, each half from the checkpoint that was best on the other half (`dev_out_steps`, plan 8.47), "
           "`attempt` 0 for the first try (a broken run is repeated, plan 8.39), `head_params`, `head_move` (movement of each head matrix: cosine with its start, largest change, size of the start), `min` minutes, `start_gb` memory while solving. "
           "Paper tasks: `last` is the test score after the last epoch, `gold` and `pred` the labels.",
           "A run that is in two development files with different scores is not an error: the head was changed in between, or the GPU rounded differently (up to 0.09 points).", "", "## 5. Tables, analyses, paper", ""]

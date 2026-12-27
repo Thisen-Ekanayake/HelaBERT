@@ -19,6 +19,9 @@ the training file only, to try things out without touching a test row. --epochs 
 --retry N repeats a broken run (see broken()) on the same split with seed + 10,000, at most N times, like the harness does; every
 attempt is recorded (attempt 0, 1, ...), and the last one counts (ablation_plan.md 8.39).
 
+--dev-out also saves an output for every row that the run holds out for dev, as further test rows (ablation_plan.md 8.47): the rows are cut in two
+halves (every other row of the split), and each half is predicted by the checkpoint that was best on the other half. Training does not change.
+
 Usage: python lab.py --model eval/models/helabert_small_new --tasks sa,old --heads A,P --runs 0-4 --out v3/lab.jsonl
 Runs already in --out (same model, task, head, run, seed) are skipped, so a killed job can simply be started again.
 """
@@ -305,11 +308,16 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
     mix = getattr(a, "mix", False)
     start_state = {k: v.detach().clone() for k, v in net.state_dict().items()} if mix else None
     best, best_step, best_state, curve, step = None, 0, None, [], 0
+    half, cross = np.arange(len(dv)) % 2 if getattr(a, "dev_out", False) else None, {}
 
     def evaluate(epoch_end=False):
         nonlocal best, best_step, best_state
         z = predict(net, dev_ids, batcher, a.budget * 4)
         v = task.score(dev_y, z)
+        for k in (0, 1) if half is not None else ():                        # --dev-out: chosen on half k, outputs for the other half
+            u = task.score(dev_y[half == k], z[half == k])
+            if k not in cross or u > cross[k][0]:
+                cross[k] = u, step, z[half != k]
         if avg or mix:
             dev_logits.append((step, z))
         curve.append((step, round(v, 5)))
@@ -334,6 +342,7 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
                     "step": 0, "last": best, "curve": curve, "steps": 0, "min": round((time.time() - t0) / 60, 2),
                     "head_params": sum(p.numel() for p in net.head.parameters()), "head_info": net.head.report(), "start_gb": start_gb}
         best = None
+        cross.clear()
     net.train()
     refits = {int(e) for e in getattr(a, "refit", "").split(",") if e} if getattr(net.head, "warm", False) else set()
     refitted = []
@@ -379,6 +388,11 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         rec["head_info"] = net.head.report()
     if avg:
         rec["avg"] = avg.report()
+    if cross:
+        out = np.empty((len(dv), cross[0][2].shape[1]))
+        for k in (0, 1):
+            out[half != k] = cross[k][2]
+        rec["dev_out"], rec["dev_out_steps"] = out.round(5).tolist(), [cross[k][1] for k in (0, 1)]
 
     def test():
         out = predict(net, task.test_ids, batcher, a.budget * 4)
@@ -497,6 +511,7 @@ def main():
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     ap.add_argument("--retry", type=int, default=0, help="repeat a broken run with seed + 10,000, at most this many times (not with --paper)")
     ap.add_argument("--best-on-cpu", action="store_true", help="keep the best weights in main memory, for large encoders; the scores are the same")
+    ap.add_argument("--dev-out", action="store_true", help="also save outputs for the rows held out for dev, each half from the checkpoint that was best on the other half")
     ap.add_argument("--known", nargs="*", default=[], help="other files whose runs count as done: only what they lack is run, and with --retry their broken runs are repeated")
     a = ap.parse_args()
     a.model_name = os.path.basename(os.path.normpath(a.model))
