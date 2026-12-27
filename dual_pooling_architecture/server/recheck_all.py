@@ -2,7 +2,7 @@
 """Checks every stored run of the dual pooling experiments against its own raw data. Shares no code with the harness, the lab trainer or the report scripts: the test
 labels come from the benchmark's files with pandas, the scores from sklearn and scipy.
 
-    python recheck_all.py [RESULTS] [DATA]          (default: results/dual_pooling and data/sinhala-glue of this repository; CPU, about a minute)
+    python recheck_all.py [RESULTS] [DATA]          (default: results/dual_pooling and data/sinhala-glue of this repository; CPU, about half a minute; stops if RESULTS holds no runs)
 
 Harness runs (RESULTS/outputs/<tier>/<head>/<model>/<task>/):
   - the test score again from the saved predictions of every run; mean, std and max of the file
@@ -253,6 +253,8 @@ if __name__ == "__main__":
     print("test rows:", {t: len(v) for t, v in GOLD.items()}, "| train rows:", {t: len(v) for t, v in TRAIN.items()})
     harness()
     lab()
+    if not count["harness runs"] or not count["lab records"]:                     # a wrong folder must not pass as "0 problems"
+        sys.exit(f"nothing checked: {RESULTS} holds {count['harness runs']} harness runs and {count['lab records']} lab records; RESULTS is the folder with outputs/ and v3/lab/")
     for k, v in count.items():
         print(f"{k}: {v if isinstance(v, int) else f'{v:.3g}'}")
     print(f"\n{len(problems)} problems")
