@@ -115,7 +115,7 @@ TOOLS = [("overview.py", "the table of section 0 of the document (every setting 
          ("rep_table.py, both_table.py, base_mean.py, base_sts.py, pairs.py, raw_p.py", "tables with own starts (document 6.1, 6.3)"), ("enc_rows.py, enc_table.py, encoder_table.py", "other encoders (6.6)"), ("few_table.py", "few rows (6.4)"),
          ("auto_table.py", "the version that chooses its start (6.3)"), ("nhp_start.py, learnt_table.py", "figure and table of what the encoder learns"), ("cluster_check.py", "rows that share a text (6.9)"),
          ("eval_*.py", "one per plan section: the planned analysis, written before the runs"), ("broken_by_score.py, stuck.py, when.py, family.py, hidden_collapse.py", "broken runs on STS (6.8)"),
-         ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, eval_base40.py, eval_encoders.py, eval_settings.py", "the new runs on base, on the other encoders and with the settings of the benchmark's authors (plan 8.39, 8.47, 8.40, 8.45)"),
+         ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, own_starts.py, eval_base40.py, eval_encoders.py, eval_settings.py", "the new runs on base, on the other encoders and with the settings of the benchmark's authors (plan 8.39, 8.47, 8.40, 8.45)"),
          ("abl_ci.py, base_means.py, d11.py, intercept_report.py, progress.py, report_*.py, start_report.py", "short reports used during the work"), ("run_doc_example.py, same_as_old.py, fast/*", "checks of the code"),
          ("backup.sh, srv, srvbg, srsync, waitmore, wlog, after_lane.sh, known_hosts", "work with the server")]
 SKIP = ("index.md",)
