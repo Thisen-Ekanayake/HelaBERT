@@ -49,7 +49,7 @@ LAB = [
         ("seeds_c1", "the well-started standard head on small"), ("seeds_z1", "the two well-started heads on base")]),
     ("Is it the pooling on HelaBERT-base, too? Twenty new runs per task (test)", "8.39", "document 6.1 and 6.3, paper Tables `dp-seeds` and `dp-start`", [
         ("base20_*", "v3 and the heads with an equally good start"), ("base20b_*", "standard, default and published head on the same runs"), ("base20c_*", "v3's architecture with a random start on the same runs (plan 8.42)")]),
-    ("The same question again, a second experiment with forty new runs per task (test)", "8.47", "document 6.3, paper section `A new random start in every run`", [
+    ("The same question again, a second experiment with forty new runs per task (test)", "8.47", "document 0 and 6.3, paper section `Is it the pooling?`", [
         ("base40_*", "the well-started standard head, v3's architecture from the same start, v3; also with outputs for the rows held out for dev")]),
     ("Parts of the head on HelaBERT-base (test)", "8.24", "document 6.3, paper Table `dp-parts`", [
         ("seeds_c2, seeds_c3", "mean views only; standard and default head with 50 times the rate"), ("seeds_c4, seeds_c5", "[CLS] alone, one view, random attention, random start"),
