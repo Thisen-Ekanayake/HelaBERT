@@ -14,7 +14,7 @@ Lab runs (RESULTS/v3/lab/*.jsonl):
   - the test score again from the saved outputs (five decimals), for the paper's tasks from the saved labels and predictions
   - best and last dev score again from the curve; the same number of steps for all heads; the same test labels for all heads of a split; a run in two files must be the same run
   - runs of lab.py --dev-out: an output for every held-out row; the best dev score again from them where one checkpoint made them all
-  - runs of lab.py --retry (field attempt): seed 1000 + run + 10,000 x attempt; every replaced attempt really broken, every kept one not (or the fourth); the same runs for all heads of a file
+  - runs of lab.py --retry (field attempt): seed 1000 + run + 10,000 x attempt (edge_hs_*: 777 + 10,000 x attempt, the benchmark's start for every split); every replaced attempt really broken, every kept one not (or the fourth); the same runs for all heads of a file
 Everything that is not as it should be is listed, the exit code is then 1."""
 import csv
 import glob
@@ -214,8 +214,8 @@ def lab():
             seen.setdefault(key, (file, r))
             if "steps" in r and (file.startswith(("seeds", "paper", "enc_")) or "attempt" in r):
                 steps[r["model"], r["task"]].add(r["steps"])
-            if (file.startswith(("seeds", "enc_")) or "attempt" in r) and r["seed"] != 1000 + r["run"] + 10000 * r.get("attempt", 0):
-                bad(where, "seed is not 1000 + run")
+            if (file.startswith(("seeds", "enc_")) or "attempt" in r) and r["seed"] != (777 if file.startswith("edge_hs") else 1000 + r["run"]) + 10000 * r.get("attempt", 0):
+                bad(where, "has another seed than planned")
             if "attempt" in r:
                 tries[file, r["model"], r["task"], r["head"]].setdefault(r["run"], {})[r["attempt"]] = r
             elif file.startswith("seeds"):
