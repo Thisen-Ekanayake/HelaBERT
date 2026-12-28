@@ -72,7 +72,7 @@ if ls v3/enc_*_main_long.jsonl > /dev/null 2>&1; then        # the other encoder
     run enc_parts.md final_tables.py outputs/SE --models sinbert_small sinbert_large si_roberta_mc4 xlm_roberta_base infoxlm_large --base head_V3cls --show head_V3cls head_V3mean head_V3att head_V3rand head_V3norel head_V3seen head_V3train head_V3cold --reps "$R"
 fi
 if ls v3/set8_*_long.jsonl > /dev/null 2>&1; then        # batches of 8 at 1e-5, the settings that the benchmark's authors used for their public models (8.45, 8.46)
-    $LO v3/set8_*.jsonl v3/enc_own_1e5.jsonl v3/enc_own_xlm_1e5.jsonl --settings :b8:lr1e-05 --out outputs/S8 > $O/set8_runs.log
+    $LO $(ls v3/set8_*.jsonl v3/enc_own_1e5.jsonl v3/enc_own_xlm_1e5.jsonl 2> /dev/null) --settings :b8:lr1e-05 --out outputs/S8 > $O/set8_runs.log
     run set8.md final_tables.py outputs/S8 --models $HELA sinbert_small --show head_A head_P head_V1 --reps "$R"
     run set8_claims.md claims.py outputs/S8 --reps "$R"
 fi
