@@ -9,7 +9,7 @@ parts.tex     ablations: what is lost when a part of v3 is taken out
 paper.tex     the four tasks of the paper after one epoch and after all epochs
 few.tex       250 and 1,000 training rows
 seeds.tex     another random start in every run: v3 minus each head; HelaBERT-base from the 20 runs of plan 8.39
-start.tex     how the head starts x what it reads, with the same runs
+start.tex     how the head starts x what it reads, with the same runs; last the second experiment on HelaBERT-base (plan 8.47)
 encoders.tex  six heads on the other encoders (plan 8.40, 8.41; broken runs repeated), with the number of runs that broke at the first attempt
 encoder_parts.tex  the parts of v3 there
 settings.tex  the usual heads and ours with the settings that the benchmark's authors used for their public models, batches of 8 at 1e-5 (plan 8.45, 8.46)
@@ -35,6 +35,7 @@ FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
 LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24); S3: without the runs of the larger encoders that collapsed at any time
                                                         # (8.26, third view: where the views differ, the least favourable one for our head)
 OWN, ENC = ["outputs/SB"], ["outputs/SE"]               # own starts: HelaBERT-small (runs 0-9) with the 20 new runs on base (8.39, 8.42), and the other encoders (8.40, 8.41); a broken run is replaced by its repeat
+AGAIN = ["outputs/S40"]                                 # the second experiment on HelaBERT-base (8.47): 40 further runs of the [CLS] head and of all views, both trained from the best constant
 SET8 = ["outputs/S8"]                                   # batches of 8 at 1e-5: the same encoders as in OWN, and SinBERT-small
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
@@ -176,9 +177,9 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
 def start_table(a):
     """How the head starts (rows) times what it reads: the same start for the [CLS] state alone and for all views of our head, and the difference. Small from the harness, base
     from the lab: the 20 runs of 8.39 and 8.42. Before they are there, the older ones without the collapsed runs (8.26), every cell over the runs in which neither of its
-    two heads collapsed (of five, ten on STS)."""
+    two heads collapsed (of five, ten on STS). Last the 40 runs of 8.47, which settle the comparison of the two trained heads on base."""
     body = []
-    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", OWN if os.path.isdir(OWN[0]) else LAB)):
+    for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", OWN if os.path.isdir(OWN[0]) else LAB), ("helabert_base", AGAIN)):
         if not os.path.isdir(folders[0]):
             continue
         first = 5 if folders is FOLDERS else 0
@@ -191,7 +192,7 @@ def start_table(a):
             if min(map(len, both.values())) < (5 if m == "helabert_small_new" else 3):
                 continue
             by = {r["task"]: r for r in compare(folders, all_views, [one], a.reps, first) if r["model"] == m}
-            heading(body, f"{MODELS[m]}, {start}", 6)
+            heading(body, f"{MODELS[m]}, {start}{', second experiment' if folders is AGAIN else ''}", 6)
             for h, label in (one, r"\texttt{[CLS]}"), (all_views, "all views"):
                 v = [float(np.mean([runs[t, h][i] for i in both[t]])) for t in TASKS]
                 body.append(rows_of([label, *(f"{x:.2f}" for x in [*v, float(np.mean(v))])]))
