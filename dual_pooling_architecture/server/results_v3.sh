@@ -65,9 +65,10 @@ if ls v3/base20*_nhp.jsonl > /dev/null 2>&1; then        # own starts with the 2
     run own_zero.md final_tables.py outputs/SB --models $HELA --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_F+z head_A head_P head_V1 head_V3cold --reps "$R"
     run own_claims.md claims.py outputs/SB --reps "$R"
 fi
-if [ -s v3/base40_old.jsonl ]; then        # the second experiment on base: is it the pooling? (8.47; step 1, the two trained heads; tools/eval_base40.py has the planned test)
-    $LO v3/base40_nhp.jsonl v3/base40_sa.jsonl v3/base40_old.jsonl v3/base40_sts.jsonl --out outputs/S40 > $O/base40_runs.log
-    run base40.md final_tables.py outputs/S40 --models helabert_base --ref head_V3zerob --base head_V3clsz --show head_V3clsz --reps "$R"
+if [ -s v3/base40_old_v3.jsonl ]; then        # the second experiment on base: is it the pooling? (8.47; the two trained heads, then v3; tools/eval_base40.py has the planned test)
+    $LO v3/base40_*.jsonl --out outputs/S40 > $O/base40_runs.log
+    run base40.md final_tables.py outputs/S40 --models helabert_base --ref head_V3zerob --base head_V3clsz --show head_V3clsz head_V3 --reps "$R"
+    run base40_solved.md final_tables.py outputs/S40 --models helabert_base --base head_V3clsz --show head_V3clsz --reps "$R"
 fi
 if ls v3/enc_*_main_long.jsonl > /dev/null 2>&1; then        # the other encoders, runs 0 to 4, broken runs repeated (8.40, 8.41, 8.44); enc_lr_*: other learning rates, see tools/eval_encoders.py
     $LO v3/enc_*_main_*.jsonl v3/enc_*_parts_*.jsonl v3/seeds_e[1-4].jsonl v3/seeds_e6.jsonl --out outputs/SE > $O/enc_runs.log

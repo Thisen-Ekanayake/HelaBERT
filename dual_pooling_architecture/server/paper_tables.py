@@ -35,7 +35,7 @@ FOLDERS = ["outputs/M", "outputs/V3", "outputs/T1", "outputs/T2", "outputs/T3"]
 LAB, LAB_ALL = ["outputs/S3"], ["outputs/S"]            # lab trainer, another random start in every run (ablation_plan.md 8.22, 8.24); S3: without the runs of the larger encoders that collapsed at any time
                                                         # (8.26, third view: where the views differ, the least favourable one for our head)
 OWN, ENC = ["outputs/SB"], ["outputs/SE"]               # own starts: HelaBERT-small (runs 0-9) with the 20 new runs on base (8.39, 8.42), and the other encoders (8.40, 8.41); a broken run is replaced by its repeat
-AGAIN = ["outputs/S40"]                                 # the second experiment on HelaBERT-base (8.47): 40 further runs of the [CLS] head and of all views, both trained from the best constant
+AGAIN = ["outputs/S40"]                                 # the second experiment on HelaBERT-base (8.47): 40 further runs of the [CLS] head and of all views, both trained from the best constant, and of our solved head
 SET8 = ["outputs/S8"]                                   # batches of 8 at 1e-5: the same encoders as in OWN, and SinBERT-small
 HEADS = [("head_A", "Standard"), ("head_V3clsz", "Standard, best constant"), ("head_A_hlr1e-3", "Standard, faster head"), ("head_P", "Default"), ("head_P_hlr1e-3", "Default, faster head"),
          ("head_B", r"\texttt{[CLS]} + hidden layer"), ("head_F", "Dual pooling, trained")]
@@ -177,7 +177,7 @@ def difference_table(a, name, variants, first, sign, lab_only=False):
 def start_table(a):
     """How the head starts (rows) times what it reads: the same start for the [CLS] state alone and for all views of our head, and the difference. Small from the harness, base
     from the lab: the 20 runs of 8.39 and 8.42. Before they are there, the older ones without the collapsed runs (8.26), every cell over the runs in which neither of its
-    two heads collapsed (of five, ten on STS). Last the 40 runs of 8.47, which settle the comparison of the two trained heads on base."""
+    two heads collapsed (of five, ten on STS). Last the 40 runs of 8.47, which settle the comparison of the two trained heads on base, and with them our solved head."""
     body = []
     for m, folders in (("helabert_small_new", FOLDERS), ("helabert_base", OWN if os.path.isdir(OWN[0]) else LAB), ("helabert_base", AGAIN)):
         if not os.path.isdir(folders[0]):
@@ -196,6 +196,11 @@ def start_table(a):
             for h, label in (one, r"\texttt{[CLS]}"), (all_views, "all views"):
                 v = [float(np.mean([runs[t, h][i] for i in both[t]])) for t in TASKS]
                 body.append(rows_of([label, *(f"{x:.2f}" for x in [*v, float(np.mean(v))])]))
+            body.append(rows_of(["difference", *(signed(by[t]["mean"], sure(by[t])) for t in TASKS), signed(*pool(list(by.values())))]))
+        if folders is AGAIN and all("head_V3" in res.get((m, t), {}) for t in TASKS):          # step 2 of 8.47: our solved head against the same [CLS] head
+            by = {r["task"]: r for r in compare(folders, "head_V3", ["head_V3clsz"], a.reps, first) if r["model"] == m}; mine = {t: runs_by_index(res[m, t]["head_V3"][0]) for t in TASKS}
+            v = [float(np.mean([mine[t][i] for i in mine[t] if i in runs_by_index(res[m, t]["head_V3clsz"][0])])) for t in TASKS]
+            body.append(rows_of(["all views, solved", *(f"{x:.2f}" for x in [*v, float(np.mean(v))])]))
             body.append(rows_of(["difference", *(signed(by[t]["mean"], sure(by[t])) for t in TASKS), signed(*pool(list(by.values())))]))
     if body:
         table(os.path.join(a.out, "start.tex"), "@{}lrrrrr@{}", "Head reads & " + " & ".join(TASKS.values()) + " & mean", body)
