@@ -498,7 +498,7 @@ Training the solved head further costs 0.4 points ($p = 0.001$), and so do queri
 On HelaBERT-base three of these results hold as well. In the twenty runs of Table~\ref{tab:dp-seeds} our head is 1.65 points ahead of the solved \texttt{[CLS]} head ($p < 0.001$; 0.3 without STS, which is not significant over the test rows) and in five earlier runs 8.8 ahead of its own architecture with a random start. In these runs the token relations are worth 0.95 points on the pair tasks ($p = 0.005$), all of it on STS. The finer parts are not significant there.
  The second view, the solved queries, the fixed head and the honest queries bring 0.30, 0.57, 1.41 and 1.45 points on average, again only on STS, where the runs of this encoder differ most ($p = 0.39$, $0.10$, $0.06$ and $0.06$ over the runs).
 
-\begin{table}[t]
+\begin{table}[!t]
 \centering
 \footnotesize
 \setlength{\tabcolsep}{3.4pt}
@@ -535,10 +535,12 @@ difference & ${+}0.80$ & ${+}0.23$ & ${-}0.02$ & ${+}5.57^{*}$ & ${+}1.65^{*}$ \
 \texttt{[CLS]} & 73.05 & 83.36 & 73.81 & 76.98 & 76.80 \\
 all views & 73.68 & 83.99 & 75.63 & 79.17 & 78.12 \\
 difference & ${+}0.63$ & ${+}0.63$ & ${+}1.82$ & ${+}2.19^{*}$ & ${+}1.32^{*}$ \\
+all views, solved & 72.87 & 84.27 & 75.22 & 78.04 & 77.60 \\
+difference & ${-}0.18$ & ${+}0.91$ & ${+}1.40$ & ${+}1.05$ & ${+}0.80^{*}$ \\
 \bottomrule
 \end{tabular}
 \caption{How the head starts decides whether pooled views help: test scores of the same encoder with a head that reads only \texttt{[CLS]} and with one that reads all views of our head, for three starts with HelaBERT-small (five runs) and two with HelaBERT-base (twenty runs, repeats as in Table~\ref{tab:dp-seeds}; $^{*}$ as in Table~\ref{tab:dp-main}).
-\emph{Best constant}: weights at zero, intercept at the best constant prediction. \emph{Second experiment}: forty new runs for the one comparison that the twenty had left open.}
+\emph{Best constant}: weights at zero, intercept at the best constant prediction. \emph{Second experiment}: forty new runs for the one comparison that the twenty had left open; its last two rows compare our solved head with the same standard head.}
 \label{tab:dp-start}
 \end{table}
 
@@ -552,7 +554,8 @@ The fair opponent for this question starts as well as our head and reads \texttt
 With HelaBERT-base the solved views are worth 1.65 points, but the comparison of the trained heads is harder to settle. In the twenty runs of Table~\ref{tab:dp-seeds} the views are 1.9 points ahead, with a 95\% interval from $-0.5$ to $4.2$ ($p = 0.11$), because in one run the standard head with the good start broke down on STS in all four attempts.
 We therefore planned a second experiment for this question alone, with forty new runs, up to nine repeats of a failed run and a single test at the level of 2.5\%, all fixed beforehand. It settles the question (Table~\ref{tab:dp-start}, bottom): with HelaBERT-base, too, the pooled views help when both heads start equally well and are trained, by 1.3 points (95\% interval 0.7 to 1.9; $p < 0.001$ over the runs, also with any one of them left out, and over the test rows). They bring 2.2 points on STS and 1.0 on average on the other three tasks, both significant.
 The lead does not hang on failed runs. Two runs of the standard head failed without our rule noticing: one never learned NHP, and one broke down on OLD after its first evaluation. Without them, which we had not planned, it is still 1.0 points. On STS the rule even helps the standard head: 7 of its forty runs broke down at the first attempt and were repeated, while 6 runs with our views, which ended at 67 to 73 instead of 79 to 83, were not (see below on runs that break down).
-Whether our solved head, too, beats that standard head on HelaBERT-base is open: in the twenty runs it is 1.4 points ahead, with an interval from $-0.8$ to $3.5$.
+Our solved head was a secondary comparison in these runs. It is 0.8 points ahead of the same standard head (95\% interval 0.2 to 1.4; $p = 0.01$ over the runs and $0.003$ over the test rows) and 0.7 without STS, both significant; in the twenty runs before it had been 1.4 points ahead, with an interval from $-0.8$ to $3.5$.
+This lead is less certain than that of the trained version: without the two failed runs of the standard head it is 0.5 points and no longer significant over the test rows ($p = 0.07$).
 
 \begin{figure}[t]
 \centering
@@ -584,6 +587,7 @@ If $\varrho$ is large, training cannot move a head far enough from zero, and the
 Figure~\ref{fig:dp-which} shows all 24 comparisons that we had planned: Sinhala-GLUE with all training rows and with fewer, and the four single-text tasks after one epoch and after all. The lead does grow with $\varrho$ (rank correlation 0.77). Above 100 the solved head is ahead by 1.3 to 12.6 points; below 3 it is nowhere ahead.
 The rule gives 75.0 points on average over these comparisons, against 74.7 for always solving and 74.0 for always training; the better of the two in every single comparison, which nobody can know beforehand, would give 75.1. Most differences below 40 are within a point, so the rule matters mainly for short training.
 On Sinhala-GLUE the rule trains the head on every task and both encoders ($\varrho$ between 1.3 and 19). This version is ahead of the standard head by 3.4 points on average, of the default head by 2.3 and of the well-started standard head by 2.2, and without STS by 0.8, 0.6 and 0.6 (Table~\ref{tab:dp-seeds}; all six significant). We call this a secondary result, because we wrote the rule down after we had seen how both versions do on STS.
+The forty runs of the second experiment with HelaBERT-base came after the rule and agree with it: the trained version is 0.5 points ahead of the solved one (95\% interval 0.0 to 1.0; $p = 0.047$ over the runs, $p < 0.001$ over the test rows), and 0.3 without STS ($p < 0.001$ and $p = 0.04$).
 On the four single-text tasks after all epochs, the head that the rule picks is 0.8 points ahead of the standard head ($p = 0.007$), more than the solved head alone (0.6).
 The rule knows the training recipe but not the encoder, and it does not hold for every encoder. On STS with XLM-R-base it says that the head should be trained, but the trained version reaches only 68.1, 8.8 points less than the solved one ($p = 0.002$). With an encoder on which this has not been tested, the head should be solved.
 
@@ -866,15 +870,18 @@ We had expected a smaller lead on HelaBERT, because batches of 8 give the usual 
 \paragraph{Runs that break down.}
 On STS with HelaBERT-base, fine-tuning sometimes breaks down: soon after the learning rate has reached its peak, the encoder gives the same state to every token of every text, and it stays that way. This is the known failure of fine-tuning BERT, traced to vanishing gradients early in training
 \citep{mosbach-etal-2021-stability}. In a run that we followed, the lower four layers stay intact, and each layer above them makes all tokens more alike by a factor of three to seven.
-Under our head this is rarer. Our first runs suggested it, so we tested it on 60 new pairs of development split and random start, with the tests fixed beforehand (development rows only). We count a run as collapsed if the spread of the [CLS] states over 100 development texts ends below 5\% of what it is before training.
+Our first runs suggested that this is rarer under our head, so we tested it on 60 new pairs of development split and random start, with the tests fixed beforehand (development rows only). We count a run as collapsed if the spread of the [CLS] states over 100 development texts ends below 5\% of what it is before training.
 In complete runs the encoder collapsed in 2 of 60 runs with our head, in 9 with the standard head and in 13 with our own architecture trained from the best constant prediction (exact permutation test within the runs, $p = 0.007$).
 A few more encoders break down only partly. For each head the last scores fall into two groups with a wide gap between them, and by this count, which we had not planned, 3, 10 and 16 of the 60 runs are broken ($p = 0.008$).
 Most of this happens in the first 200 of the 500 steps, for which we compared more heads on the same 60 pairs. In these steps the encoder collapsed in 1 of 60 runs with our head,
 in 9 with the standard head, in 6 with the standard head that starts at the best constant prediction, and in 14 with our own architecture trained from there (exact permutation test within the runs, $p = 0.002$; exact McNemar tests with Holm's correction, $p = 0.002$ against the last and $p = 0.02$ against
 the standard head). Two further heads show what this takes. The standard head, solved and fixed like ours, collapsed in 10 runs, as often as the trained heads ($p = 1.0$), and our head, trained further from its solution, also in 10 ($p = 0.02$ against ours, after Holm's correction).
-So neither the solution nor the features protect the encoder alone; it takes both, with the head kept fixed. We do not know why. It is not that the encoder moves less: by step 38 its weights had moved as little under these two heads as under ours.
-Averaged over the 60 complete runs, the solved and the trained version of our head are level on the development rows (+0.9 for the solved one, 95\% interval $-0.6$ to $2.4$). In the 41 runs in which neither is broken by its last score, the trained one is 1.7 points ahead ($p < 0.001$, not planned), so it is the better choice if broken runs can be repeated.
-What the head reads decides what is left when the encoder does break down. From [CLS] alone a head can only predict a constant (Spearman correlations between $-7$ and $5$ on the development rows). With our architecture the score falls to between 66 and 73 instead, because the tokens of the two texts are also
+So in these runs neither the solution nor the features protected the encoder alone; it took both, with the head kept fixed. We do not know why. It is not that the encoder moves less: by step 38 its weights had moved as little under these two heads as under ours.
+The forty test runs of our second experiment do not repeat this. By the last development score 6 of them are broken under our head, 5 under our architecture trained from the best constant prediction (a sixth, low on the test set only, is not counted) and 7 under the standard head with the same start (first attempts).
+Over the 60 pairs, the twenty runs of Table~\ref{tab:dp-seeds} and these forty together, 10 of 120 runs are broken under our head and 23 under its trained version (exact McNemar test, not planned, $p = 0.03$). That our head makes breakdowns rarer is therefore likely but not settled, and the 60 pairs alone overstate it.
+Averaged over the 60 complete runs, the solved and the trained version of our head are level on the development rows (+0.9 for the solved one, 95\% interval $-0.6$ to $2.4$). In the 41 runs in which neither is broken by its last score, the trained one is 1.7 points ahead ($p < 0.001$, not planned). In the forty test runs it is 1.1 points ahead over all of them (95\% interval $-0.8$ to $3.1$) and 1.2 in the 30 in which neither is broken ($p = 0.002$).
+On this encoder the trained version is thus the better choice after the benchmark's five epochs, above all if broken runs can be repeated.
+What the head reads decides what is left when the encoder does break down. From [CLS] alone a head can only predict a constant (Spearman correlations between $-7$ and $5$ on the development rows). With our architecture the score falls to between 64 and 74 instead, because the tokens of the two texts are also
 compared on the word embeddings, below the layers that collapse. In one such model these comparisons alone give the full score (71.0) and all other inputs together give 0.0; in a healthy run of the same head all other inputs together give 84.3 of 84.6.
 
 \paragraph{Cost.}
