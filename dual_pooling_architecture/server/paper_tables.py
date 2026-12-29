@@ -47,6 +47,8 @@ PARTS = [("head_V3mean", "mean view only"), ("head_V3att", "attention view only"
          ("head_V3norel", "no token relations (pairs)"),
          ("head_V3cls", r"\texttt{[CLS]} only"), ("head_V3seen", "queries not honest"), ("head_V3train", "head trained further"),
          ("head_V3cold", "random start, trained"), ("head_V3zerob", "best constant, trained"), ("head_V3deep", "tokens of three depths")]
+SHORT = {"head_V3mean": ("mean", "view only"), "head_V3att": ("attention", "view only"), "head_V3rand": ("random", "queries"), "head_V3norel": ("no token", "relations"), "head_V3cls": (r"\texttt{[CLS]}", "only"),
+         "head_V3seen": ("queries", "not honest"), "head_V3train": ("trained", "further"), "head_V3cold": ("random", "start"), "head_V3zerob": ("best", "constant"), "head_V3deep": ("three", "depths")}      # the same parts as column heads
 
 
 def signed(x, sure=False, bold=False):
@@ -236,19 +238,23 @@ def encoder_table(a):
 
 
 def encoder_parts(a):
-    """The parts of our head on the other encoders: variant minus our head, mean over the tasks (three for the variant without token relations)."""
-    rows, body = compare(ENC, "head_V3", [h for h, _ in PARTS], a.reps, models=OTHERS), []
+    """The parts of our head on the other encoders: variant minus our head, mean over the tasks (three for the variant without token relations). Up to two encoders: one line per part, for one
+    column of the page; more: one line per encoder, for a table over both columns."""
+    rows, cell = compare(ENC, "head_V3", [h for h, _ in PARTS], a.reps, models=OTHERS), {}
     models = [m for m in OTHERS if len({r["other"] for r in rows if r["model"] == m}) > 1]
-    for h, label in PARTS if models else []:
-        line, full = [label], {"sa", "nhp", "sts"} if h == "head_V3norel" else set(TASKS)
+    for h, _ in PARTS:
+        full = {"sa", "nhp", "sts"} if h == "head_V3norel" else set(TASKS)
         for m in models:
             have = {r["task"]: r for r in rows if r["model"] == m and r["other"] == h}
-            v, s = pool(list(have.values())) if set(have) == full else (None, None)
-            line.append("--" if v is None else signed(-v, s))
-        if set(line[1:]) != {"--"}:
-            body.append(rows_of(line))
-    if body:
-        table(os.path.join(a.out, "encoder_parts.tex"), "@{}l" + "r" * len(models) + "@{}", " & ".join(["", *(OTHERS[m] for m in models)]), body)
+            if set(have) == full:
+                v, s = pool(list(have.values()))
+                cell[m, h] = signed(-v, s)
+    parts, path = [(h, label) for h, label in PARTS if any((m, h) in cell for m in models)], os.path.join(a.out, "encoder_parts.tex")
+    if parts and len(models) < 3:
+        table(path, "@{}l" + "r" * len(models) + "@{}", " & ".join(["", *(OTHERS[m] for m in models)]), [rows_of([label, *(cell.get((m, h), "--") for m in models)]) for h, label in parts])
+    elif parts:
+        table(path, "@{}l" + "r" * len(parts) + "@{}", " \\\\\n".join(" & ".join(["", *(SHORT[h][k] for h, _ in parts)]) for k in (0, 1)),
+              [rows_of([OTHERS[m], *(cell.get((m, h), "--") for h, _ in parts)]) for m in models])
 
 
 def settings_table(a):
