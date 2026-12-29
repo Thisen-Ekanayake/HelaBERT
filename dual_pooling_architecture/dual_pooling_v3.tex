@@ -554,7 +554,7 @@ Ours, solved & 72.87 & 84.27 & 75.22 & 78.04 & 77.60 \\
 \end{table}
 
 \paragraph{Is it the pooling?}
-The fair opponent for this question starts as well as our head and reads \texttt{[CLS]} alone. If both heads are trained from the best constant prediction, the pooled views are worth 2.5 points with HelaBERT-small (ten runs; 0.9 without STS), 8.5 and 5.9 points with SinBERT-small and SinBERT-large, and 1.8 points with Sinhala-RoBERTa, there all of them from STS (five runs each, see below). If both are solved and stay fixed, the views are worth 3.5, 13.3 and 10.1 points with the first three of these encoders. All of these leads are significant.
+The fair opponent for this question starts as well as our head and reads \texttt{[CLS]} alone. If both heads are trained from the best constant prediction, the pooled views are worth 2.5 points with HelaBERT-small (ten runs; 0.9 without STS), 8.5 and 5.9 points with SinBERT-small and SinBERT-large, and 1.8 points with Sinhala-RoBERTa, there all of them from STS (five runs each, see below). If both are solved and stay fixed, the views are worth 3.5, 13.3, 10.1 and 2.8 points with the same four encoders. All of these leads are significant.
 With HelaBERT-base the solved views are worth 1.65 points, but the comparison of the trained heads is harder to settle. In the twenty runs of Table~\ref{tab:dp-seeds} the views are 1.9 points ahead, with a 95\% interval from $-0.5$ to $4.2$ ($p = 0.11$), because in one run the standard head with the good start broke down on STS in all four attempts.
 We therefore planned a second experiment for this question alone, with forty new runs, up to nine repeats of a failed run and a single test at the level of 2.5\%, all fixed beforehand. It settles the question (Table~\ref{tab:dp-again}): with HelaBERT-base, too, the pooled views help when both heads start equally well and are trained, by 1.3 points (95\% interval 0.7 to 1.9; $p < 0.001$ over the runs, also with any one of them left out, and over the test rows). They bring 2.2 points on STS and 1.0 on average on the other three tasks, both significant.
 The lead does not hang on failed runs. Two runs of the standard head failed without our rule noticing: one never learned NHP, and one broke down on OLD after its first evaluation. Without them, which we had not planned, it is still 1.0 points. On STS the rule even helps the standard head: 7 of its forty runs broke down at the first attempt and were repeated, while 6 runs with our views, which ended at 67 to 73 instead of 79 to 83, were not (see below on runs that break down).
@@ -754,34 +754,30 @@ Most of it is STS again ($+10.9$, $+8.6$ and $+4.5$). On NHP our head is 1.4 and
 On XLM-R-base our head is ahead by 7.9 and 5.8 points on STS and level with the usual heads on the other tasks. The averages depend on how failed runs are counted (here with all 15 runs on NHP, of which Table~\ref{tab:dp-encoders} shows the first five). With all runs, as we had planned, they are 5.4 and 5.6 points, both significant. Without the runs that never left the level of a constant prediction they are 2.4 and 2.5; over all runs that are left this is significant, but not in our planned test over the runs that all four tasks share, of which only three are left for the standard and two for the default head. We therefore claim a better score on this encoder for STS only.
 With SinBERT and Sinhala-RoBERTa it makes little difference whether our head is solved or trained from the best constant prediction (at most 0.3 points on average). On XLM-R-base only solving will do: trained from that start, our architecture is 2.9 points behind the solved head on average ($p = 0.02$).
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
-\footnotesize
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{@{}lrr@{}}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
 \toprule
- & SinBERT-small & SinBERT-large \\
+ & mean & attention & random & no token & \texttt{[CLS]} & queries & trained & random & best \\
+ & view only & view only & queries & relations & only & not honest & further & start & constant \\
 \midrule
-mean view only & ${-}1.87^{*}$ & ${-}3.07^{*}$ \\
-attention view only & ${-}0.38^{*}$ & ${-}0.63^{*}$ \\
-random queries & ${-}1.14^{*}$ & ${-}1.31^{*}$ \\
-no token relations (pairs) & ${-}12.88^{*}$ & ${-}11.26^{*}$ \\
-\texttt{[CLS]} only & ${-}13.32^{*}$ & ${-}10.12^{*}$ \\
-queries not honest & ${-}1.10^{*}$ & ${-}0.86^{*}$ \\
-head trained further & ${-}0.27$ & ${-}0.48^{*}$ \\
-random start, trained & ${-}7.44^{*}$ & ${-}8.99^{*}$ \\
-best constant, trained & ${-}0.32$ & ${-}0.20$ \\
+SinBERT-small & ${-}1.87^{*}$ & ${-}0.38^{*}$ & ${-}1.14^{*}$ & ${-}12.88^{*}$ & ${-}13.32^{*}$ & ${-}1.10^{*}$ & ${-}0.27$ & ${-}7.44^{*}$ & ${-}0.32$ \\
+SinBERT-large & ${-}3.07^{*}$ & ${-}0.63^{*}$ & ${-}1.31^{*}$ & ${-}11.26^{*}$ & ${-}10.12^{*}$ & ${-}0.86^{*}$ & ${-}0.48^{*}$ & ${-}8.99^{*}$ & ${-}0.20$ \\
+Sinhala-RoBERTa & -- & -- & -- & ${-}2.82^{*}$ & ${-}2.75^{*}$ & -- & -- & ${-}7.37^{*}$ & ${+}0.26$ \\
 \bottomrule
 \end{tabular}
-\caption{The ablations of Table~\ref{tab:dp-parts} on other encoders: change of the test score, averaged over the four tasks (\emph{no token relations}: over SA, NHP and STS), when one part of our head is replaced (five runs; $^{*}$ as in Table~\ref{tab:dp-main}).}
+\caption{The ablations of Table~\ref{tab:dp-parts} on other encoders: change of the test score, averaged over the four tasks (\emph{no token relations}: over SA, NHP and STS), when one part of our head is replaced (five runs; $^{*}$ as in Table~\ref{tab:dp-main}; --: not tested).}
 \label{tab:dp-encoder-parts}
-\end{table}
+\end{table*}
 
-\paragraph{The parts of the head on SinBERT.}
+\paragraph{The parts of the head on other encoders.}
 On HelaBERT some parts of our head are worth too little to be measured; on SinBERT nearly all of them count (Table~\ref{tab:dp-encoder-parts}). A solved head on \texttt{[CLS]} alone is 13.3 and 10.1 points behind ours, and a random start costs 7.4 and 9.0, most of it on STS (24 and 27).
 Both views are needed: with the mean view alone the head loses 1.9 and 3.1 points, with the attention view alone 0.4 and 0.6. Queries that are not solved cost 1.1 and 1.3 points, and queries that have seen the labels of the rows they are used on 1.1 and 0.9.
 The token relations matter most. Without them our head loses 25.6 and 24.6 points on NHP and 13.1 and 9.2 on STS, and falls behind the standard head with a good start on these two tasks (by 3.6 and 5.5 points, a comparison that we had not planned). On SA they bring nothing (0.0 with both encoders), and there it is enough to pool each text on its own. The same division shows on HelaBERT-small (Table~\ref{tab:dp-parts}).
 So the two poolings help in two ways: on SA because each text is read on its own, and on NHP and STS because what they pool includes the comparison of the two texts, token by token.
+On Sinhala-RoBERTa, the better encoder, we tested three of the parts. All three count, by less: a solved head on \texttt{[CLS]} alone is 2.8 points behind ours, our head without the token relations 2.8 (5.7 on STS and 2.4 on NHP), and a random start costs 7.4 points, nearly all of it on STS (26). Without STS the three losses are 1.4, 1.4 and 1.1 points, still significant. Without the token relations our head is again no better on NHP and STS than the standard head with a good start (0.7 points behind, not significant and not planned). On SA, where our head is not ahead with this encoder, they make no difference either.
 
 \begin{figure*}[t]
 \centering
