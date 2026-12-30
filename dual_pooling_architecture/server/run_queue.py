@@ -216,13 +216,23 @@ def lab_need(words):
 
 
 def lab_ram_mib(words):
-    """Main memory that must be free before a job of lab.py starts: what it takes at most (measured: 2.6 GB, with info-XLM-Large about 6) and more than 3 GB for the other users of the server."""
-    return 9000 if "--best-on-cpu" in words else 6000
+    """Main memory that must be free before a job of lab.py starts: what it takes at most (measured: 2.6 GB, with info-XLM-Large 10.0 while it loads the encoder, 6.8 later) and about 3 GB for the other users of the server."""
+    return 13000 if "--best-on-cpu" in words else 6000
 
 
 def free_ram_mib():
     with open("/proc/meminfo") as f:
         return next(int(x.split()[1]) for x in f if x.startswith("MemAvailable:")) // 1024
+
+
+def thrashing():
+    """Is main memory so full that the server only swaps? Then more than a tenth of the last minute was lost by all processes waiting for memory (Linux measures that), and less than 3 GB are available."""
+    try:
+        with open("/proc/pressure/memory") as f:
+            lost = next(float(x.split("avg60=")[1].split()[0]) for x in f if x.startswith("full"))
+    except (OSError, StopIteration, IndexError, ValueError):                    # a kernel that does not measure it
+        return False
+    return lost > 10 and free_ram_mib() < 3000
 
 
 def runners(pattern=RUNNER):

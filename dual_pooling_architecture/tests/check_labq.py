@@ -1,6 +1,7 @@
 """The queue of lab.py jobs (server/labq.py, labq.sh), with stand-ins for lab.py and nvidia-smi in a temporary folder: a silent nvidia-smi and little main memory start nothing and
 crash nothing; after a crash the queue goes on by itself, waits for the job that still runs and starts nothing twice; a second queue program ends at once; after a reboot the watchdog
-(server/resume.sh) starts it again, but only if it does not run, is not paused and has work left.   python check_labq.py   (about a minute)"""
+(server/resume.sh) starts it again, but only if it does not run, is not paused and has work left; when main memory fills up, it stops its jobs, also one that an earlier
+queue program started, and goes on later without losing or repeating a finished run.   python check_labq.py   (about two minutes)"""
 import os
 import signal
 import subprocess
@@ -59,6 +60,7 @@ def main():
         finally:
             subprocess.run = real
         assert room < 0, (name, room)
+    assert run_queue.thrashing() is False, "this computer is short of main memory"
     assert 100 < run_queue.free_ram_mib() < 10 ** 7 and run_queue.lab_ram_mib(["--best-on-cpu"]) > run_queue.lab_ram_mib([])
     with tempfile.TemporaryDirectory() as dp:
         dp = os.path.realpath(dp)
@@ -111,6 +113,39 @@ def main():
                 f.write(line.format("four", 1) + "\n")
             assert wait(lambda: "four waits for main memory: 500 of 6000 MiB" in read("logs/labq.log")), read("logs/labq.log")
             assert "four" not in read("calls.txt")
+            # 5b. main memory fills up while a job runs: a short time changes nothing, then the job is stopped (no failure) and goes on after a rest, with every run once; the same for a job
+            # that an earlier queue program started
+            write(os.path.join(server, "run_queue.py"), open(os.path.join(SERVER, "run_queue.py")).read() + "\n\ndef thrashing():\n    return os.path.exists(os.path.join(os.environ['DP'], 'full'))\n\n\n"
+                  "def free_ram_mib():\n    return 500 if os.path.exists(os.path.join(os.environ['DP'], 'low')) else 99999\n")
+            text = read("labq.txt")
+            os.remove(os.path.join(dp, "low"))
+            for name, adopted in (("six", False), ("seven", True)):
+                write(os.path.join(v3, "labq.txt"), line.format(name, 20) + "\n")
+                write(os.path.join(server, "labq.sh"), open(os.path.join(SERVER, "labq.sh")).read().replace('"$@"', '"$@" --patience 3 --rest 4'))
+                old = queue()
+                real(["pkill", "-KILL", "-f", server + "/labq"])
+                assert wait(lambda: not queue())                                                             # noqa: B023
+                shell = subprocess.Popen(["bash", os.path.join(server, "labq.sh"), "--jobs", "2", "--gap", "2"], env=env, stdout=open(os.path.join(v3, "logs/labq.out"), "a"), stderr=subprocess.STDOUT, start_new_session=True)
+                assert wait(lambda: read(f"{name}.jsonl").count("\n") >= 1, 40), read("logs/labq.log")       # noqa: B023
+                if adopted:
+                    old = queue()[0]
+                    os.kill(old, signal.SIGKILL)
+                    assert wait(lambda: f"found running: {name}" in read("logs/labq.log")), read("logs/labq.log")       # noqa: B023
+                write(os.path.join(dp, "full"), "")
+                time.sleep(1.5)
+                os.remove(os.path.join(dp, "full"))
+                time.sleep(3.5)
+                assert f"stopped {name}" not in read("logs/labq.log"), "stopped after a short time: " + read("logs/labq.log")
+                write(os.path.join(dp, "full"), "")
+                assert wait(lambda: f"stopped {name}, main memory was full" in read("logs/labq.log"), 30), read("logs/labq.log")       # noqa: B023
+                n, calls = read(f"{name}.jsonl").count("\n"), read("calls.txt").split().count(name)
+                time.sleep(6)
+                assert calls == 1 and read("calls.txt").split().count(name) == 1 and read(f"{name}.jsonl").count("\n") == n < 20, "it went on, or started again, while main memory was full"
+                os.remove(os.path.join(dp, "full"))
+                assert wait(lambda: f"done {name}" in read("logs/labq.log"), 40), read("logs/labq.log")      # noqa: B023
+                assert [eval(x)["run"] for x in read(f"{name}.jsonl").splitlines()] == [*range(20)] and f"FAIL {name}" not in read("logs/labq.log"), read(f"{name}.jsonl") + read("logs/labq.log")
+            write(os.path.join(dp, "low"), "")
+            write(os.path.join(v3, "labq.txt"), text)
             # 6. the watchdog. The queue runs: nothing happens
             write(os.path.join(server, "resume.sh"), open(os.path.join(SERVER, "resume.sh")).read())
             write(os.path.join(dp, "env.sh"), "")

@@ -5,7 +5,9 @@ A line is "<name> <lab.py arguments>"; the job writes v3/<name>.jsonl and v3/log
 name never run at the same time (they would compute the same missing runs twice). lab.py skips runs its output already holds, so after a crash or reboot the same command goes on where it stopped. Finished jobs (exit code 0)
 are listed in v3/labq.done with a hash of the line; failed ones are retried once. touch v3/LABSTOP: start nothing new.
 A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate, and run_queue.lab_need) and the
-server has enough main memory left (run_queue.lab_ram_mib).
+server has enough main memory left (run_queue.lab_ram_mib). If the main memory fills up while jobs run (other people use the
+server, too) and the machine only swaps for --patience seconds, nobody gets on: our jobs are stopped, which is no failure, and
+start again --rest seconds later as soon as there is room. A stopped job loses the run it was at, nothing else.
 One queue program at a time. It can be stopped and started again while jobs run: it finds them by their --out and waits for
 them; when such a job has ended, its line is called once more, which finds nothing to do or does what is missing.
 Start it with labq.sh, which starts it again if it crashes. After a reboot resume.sh (cron, every 5 minutes) starts labq.sh if labq.py --pending says so (exit code 0: no queue
@@ -15,6 +17,7 @@ import argparse
 import fcntl
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -39,6 +42,12 @@ class Adopted:
 
     def poll(self):
         return None if os.path.exists(f"/proc/{self.pid}") else -1
+
+    def send_signal(self, number):
+        try:
+            os.kill(int(self.pid), number)
+        except ProcessLookupError:                                                      # it has just ended
+            pass
 
 
 def running_jobs():
@@ -80,6 +89,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--gap", type=float, default=180, help="seconds before a second job starts beside another, which has its memory by then")
+    ap.add_argument("--patience", type=float, default=300, help="seconds that main memory may be full before our jobs are stopped")
+    ap.add_argument("--rest", type=float, default=600, help="seconds before a job starts again after that")
     ap.add_argument("--pending", action="store_true", help="only tell whether a queue program is missing: exit code 0 if none runs and a job is left")
     a = ap.parse_args()
     only = open(os.path.join(V3, "labq.lock"), "w")                                     # its jobs do not inherit it
@@ -91,23 +102,35 @@ def main():
     if a.pending:
         sys.exit(0 if pending() else 1)
     running, tries, idle, waits, last = {f"pid{pid}": (Adopted(pid), name) for pid, name in running_jobs().items()}, {}, 0, None, 0.0
+    full, calm, halted = None, 0.0, {}                                                  # since when main memory is full, when jobs may start again, {job stopped for that: when}
     for p, name in running.values():
         say(f"found running: {name} (pid {p.pid})")
     while True:
         for k, (p, name) in list(running.items()):
             if p.poll() is not None:
                 del running[k]
+                if halted.pop(k, None):
+                    tries[k], calm = tries.get(k, 1) - 1, time.time() + a.rest
+                    say(f"stopped {name}, main memory was full; it goes on when there is room")
+                    continue
                 say(f"adopted job {name} ended" if isinstance(p, Adopted) else
                     f"{'done' if p.returncode == 0 else 'FAIL'} {name} (exit {p.returncode})")
                 if p.returncode == 0:
                     with open(os.path.join(V3, "labq.done"), "a") as f:
                         f.write(f"{k} {name}\n")
+        full = (full or time.time()) if running and run_queue.thrashing() else None
+        for k, (p, name) in running.items():
+            if k not in halted and full and time.time() - full > a.patience:
+                halted[k] = time.time()
+                p.send_signal(signal.SIGTERM)
+            elif k in halted and time.time() - halted[k] > 120:                         # it hangs
+                p.send_signal(signal.SIGKILL)
         done = finished()
         todo = [x for x in jobs_in_file() if key(x) not in done and key(x) not in running and tries.get(key(x), 0) < 2]
         stop = os.path.exists(os.path.join(V3, "LABSTOP"))
         while len(running) < a.jobs and not stop:
             line = next((x for x in todo if x.split()[0] not in {n for _, n in running.values()}), None)
-            if line is None or (running and time.time() - last < a.gap):
+            if line is None or (running and time.time() - last < a.gap) or time.time() < calm or run_queue.thrashing():
                 break
             name, args = line.split(None, 1)
             need, ram = run_queue.lab_need(args.split()), run_queue.lab_ram_mib(args.split())
