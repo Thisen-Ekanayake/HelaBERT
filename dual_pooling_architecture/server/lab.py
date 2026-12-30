@@ -248,13 +248,19 @@ def set_intercept(net, ids, y, batcher, budget, scale=None):
             last.bias += float(np.mean(y)) - float(predict(net, ids[:1024], batcher, budget).mean())
 
 
+def on_gpu(encoder):
+    """A copy of the encoder on the GPU, made there directly: a copy in main memory first would take room for all weights a second time (info-XLM-Large: 2.2 GB)."""
+    new = {id(p): torch.nn.Parameter(p.detach().to("cuda", copy=True), requires_grad=p.requires_grad) for p in encoder.parameters()}
+    return copy.deepcopy(encoder, {**new, **{id(b): b.detach().to("cuda", copy=True) for b in encoder.buffers()}})
+
+
 def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
     """The network before training: a copy of the encoder and a new head from this seed; a head with a closed-form start is solved
     on these rows. Solving needs up to 2 GB for a moment and the GPU is shared: without memory, wait and do all of it again."""
     for left in range(R.SOLVE_TRIES - 1, -1, -1):
         seed_all(seed)
         try:
-            net = Net(copy.deepcopy(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
+            net = Net(on_gpu(encoder0), build_head(head_name, H, task.n_labels, task.pair, encoder0.config)).cuda()
             if getattr(net.head, "warm", False):
                 net.head.warm_start(net, ids, y, batcher, task, a.budget * 2)
             for mod, x in START_MOD.findall(head_name):                     # b: intercept; z: last layer from zero; s0.1: last layer's start times 0.1
@@ -323,8 +329,11 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         curve.append((step, round(v, 5)))
         if best is None or v > best:
             best, best_step = v, step
-            if a.test or mix:
-                best_state = {k: t.detach().to("cpu", copy=True) if getattr(a, "best_on_cpu", False) else t.detach().clone() for k, t in net.state_dict().items()}
+            if (a.test or mix) and best_state is None:
+                best_state = {k: t.detach().to("cpu" if getattr(a, "best_on_cpu", False) else t.device, copy=True) for k, t in net.state_dict().items()}
+            elif a.test or mix:                                             # into the same tensors: a new copy beside the old one takes twice the memory
+                for k, t in net.state_dict().items():
+                    best_state[k].copy_(t)
         if avg and step and (epoch_end or a.avg == "all"):
             avg.evaluate(step, lambda: task.score(dev_y, predict(net, dev_ids, batcher, a.budget * 4)))
         net.train()
