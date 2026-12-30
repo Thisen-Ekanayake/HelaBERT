@@ -216,9 +216,10 @@ def lab_need(words):
 
 
 def lab_ram_mib(words):
-    """Main memory that must be free before a job of lab.py starts: what it takes at most and 3 to 4 GB for the other users of the server. Measured: 2.6 GB; with info-XLM-Large
-    about 7 while a head is solved on texts as long as those of NHP (a minute or two) and 4 in training, not counting the encoder's file, which the system can drop and read again."""
-    return 11000 if "--best-on-cpu" in words else 6000
+    """Main memory that must be free before a job of lab.py starts: what it takes at most and 4 GB for the other users of the server. Measured: 2.6 GB; with info-XLM-Large 1.7 and
+    either 2.2 for the best weights (only if the GPU has no room for them) or 1.9 for a minute while a head is solved on texts as long as those of NHP, not counting the encoder's
+    file, which the system can drop and read again."""
+    return 8000 if "--best-on-cpu" in words else 6000
 
 
 def free_ram_mib():

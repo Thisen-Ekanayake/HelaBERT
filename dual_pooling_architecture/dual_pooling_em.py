@@ -118,7 +118,7 @@ def _calibrate(S: torch.Tensor, y: torch.Tensor, steps: int = 100):
 
 @torch.no_grad()
 def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 2) for k in range(-4, 11)),
-              one_se: bool = False, downdate: bool = False):
+              one_se: bool = False, downdate: bool = False, device=None):
     """Closed-form linear classifier (C >= 2) or regressor (C = 1) on features X (n, D): W (C, D), b (C), info.
 
     Least squares on one-hot targets T (its solution spans the LDA directions) with an L2 penalty lam. The leave-one-out
@@ -134,21 +134,34 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
     of the lowest (the usual one-standard-error rule): as good as can be told, and with a lower leverage.
 
     downdate: also return E (n, C) and G (n, D): the weights fitted without row i are exactly W - E_i G_i' (same penalty and
-    slope), from (A - z z')^-1 = A^-1 + A^-1 z z' A^-1 / (1 - z' A^-1 z)."""
-    Z, n = X.double(), len(X)                                               # one copy, standardised in place: D can be 40,000
+    slope), from (A - z z')^-1 = A^-1 + A^-1 z z' A^-1 / (1 - z' A^-1 z).
+
+    device: solve there and return the results to where X is. If D > n, the features are held there in double precision only
+    until their n x n products are known; later they come from X again, 4,096 at a time (6,300 rows of 32,000: 2 GB, not 5)."""
+    (n, D), home, away = X.shape, X.device, device is not None
+    blocks = [slice(i, min(i + 4096, D)) for i in range(0, D, 4096)]
+    if away:
+        y, Z = y.to(device), torch.empty(n, D, dtype=torch.double, device=device)
+        for c in blocks:
+            Z[:, c] = X[:, c].to(device)
+    else:
+        Z = X.double()                                                      # one copy, standardised in place: D can be 40,000
     T = (F.one_hot(y, C) if C > 1 else y[:, None]).double()
     mu, sd = standardise(Z)
     Z, t0 = Z.sub_(mu).div_(sd) if Z is not X else (Z - mu) / sd, T.mean(0)
-    if Z.shape[1] <= n:
+    if D <= n:
         e, V = torch.linalg.eigh(Z.T @ Z)
         U = Z @ V / e.clamp(min=1e-9).sqrt()
     else:
-        e, U = torch.linalg.eigh(Z @ Z.T)
+        gram, Z = Z @ Z.T, None if away else Z
+        e, U = torch.linalg.eigh(gram)
+        del gram
+    part = lambda c: X[:, c].to(device, torch.double, copy=True).sub_(mu[c]).div_(sd[c]) if Z is None else Z[:, c].contiguous()     # noqa: E731
     keep = e > e.max() * 1e-10
     e, U = e[keep], U[:, keep]
     UT, U2, fits = U.T @ (T - t0), U ** 2, []
     for lam in grid:
-        lam = lam * Z.shape[1]                                              # per feature, so the grid is width-free
+        lam = lam * D                                                       # per feature, so the grid is width-free
         f = e / (e + lam)
         S, h = U @ (f[:, None] * UT) + t0, (U2 @ f + 1 / n).clamp(max=1 - 1e-6)[:, None]
         loo = (S - h * T) / (1 - h)
@@ -164,17 +177,19 @@ def ridge_loo(X: torch.Tensor, y: torch.Tensor, C: int, grid=tuple(10.0 ** (k / 
         best = max((x for x in fits if x[0] <= best[0] + best[5]), key=lambda x: x[1])
     loss, lam, a, b, lev, _ = best
     a, b = (v.to(T) if torch.is_tensor(v) else v for v in (a, b))
-    W = (Z.T @ (U @ (UT / (e + lam)[:, None]))).T                            # (C, D) on standardised features
+    dual = U @ (UT / (e + lam)[:, None])
+    W = (torch.cat([part(c).T @ dual for c in blocks]) if Z is None else Z.T @ dual).T                              # (C, D) on standardised features
     W_raw = a * W / sd
-    out = W_raw.float(), (a * t0 + b - W_raw @ mu).float(), {"loo_loss": loss, "lam": lam, "slope": float(a), "leverage": lev}
+    out = (W_raw.float().to(home), (a * t0 + b - W_raw @ mu).float().to(home),
+           {"loo_loss": loss, "lam": lam, "slope": float(a), "leverage": lev})
     if not downdate:
         return out
     f = e / (e + lam)
     E = (T - U @ (f[:, None] * UT) - t0) / (1 - (U2 @ f + 1 / n).clamp(max=1 - 1e-6)[:, None])
-    G, Ue = torch.empty(n, Z.shape[1], device=Z.device), U / (e + lam)
-    for c in torch.arange(Z.shape[1], device=Z.device).split(4096):         # block by block: a double copy of Z can be gigabytes
-        G[:, c] = (Ue @ (U.T @ Z[:, c]) * (a / sd[c])).float()
-    return *out, (E.float(), G)
+    G, Ue = torch.empty(n, D, device=home), U / (e + lam)
+    for c in blocks:                                                        # block by block: a double copy of Z can be gigabytes
+        G[:, c] = (Ue @ (U.T @ part(c)) * (a / sd[c])).float().to(home)
+    return *out, (E.float().to(home), G)
 
 
 # ---------------------------------------------------------------- pooling

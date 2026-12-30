@@ -27,6 +27,7 @@ Runs already in --out (same model, task, head, run, seed) are skipped, so a kill
 """
 import argparse
 import copy
+import ctypes
 import json
 import math
 import os
@@ -84,12 +85,9 @@ def solve_bytes(n, D):
 def solve_with_room(solve, limit=2e9):
     """ridge_loo on the CPU when it needs more than `limit` bytes. The GPU is shared, and the 19,000 rows of the source task take 6 GB of it for a
     few seconds with small_new and more with base. The algebra is in double precision either way (tests/check_solve_device.py)."""
-    def move(v, dev):
-        return v.to(dev) if torch.is_tensor(v) else tuple(move(x, dev) for x in v) if isinstance(v, tuple) else v
-
     def solved(X, y, C, **options):
         if X.is_cuda and solve_bytes(*X.shape) > limit:
-            return move(solve(X.cpu(), y.cpu(), C, **options), X.device)
+            options.setdefault("device", "cpu")                             # wrapped twice (this file is also imported by others): no harm
         return solve(X, y, C, **options)
     return solved
 
@@ -102,6 +100,14 @@ def seed_all(s):
     np.random.seed(s)
     torch.manual_seed(s)
     torch.cuda.manual_seed_all(s)
+
+
+def give_back():
+    """Return freed main memory to the system. The tokenizer leaves 800 MB behind after the long texts of NHP and SA, and the C library keeps them."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):                                       # another C library
+        pass
 
 
 class Task:
@@ -127,6 +133,7 @@ class Task:
             self.test_ids = enc(([str(p[0]) for p in test_x], [str(p[1]) for p in test_x]) if self.pair
                                 else ([str(t) for t in test_x],))
             self.test_y = num(test_y)
+        give_back()
 
     def split(self, run):
         return train_test_split(np.arange(len(self.ids)), test_size=0.2, random_state=777 * run)
@@ -254,6 +261,11 @@ def on_gpu(encoder):
     return copy.deepcopy(encoder, {**new, **{id(b): b.detach().to("cuda", copy=True) for b in encoder.buffers()}})
 
 
+def gpu_has_room(net, spare=1e9):
+    """Has the GPU room for a second copy of all weights, and `spare` bytes left after that for whoever else needs it?"""
+    return torch.cuda.mem_get_info()[0] > sum(t.nbytes for t in net.state_dict().values()) + spare
+
+
 def new_net(encoder0, H, task, head_name, seed, ids, y, batcher, a):
     """The network before training: a copy of the encoder and a new head from this seed; a head with a closed-form start is solved
     on these rows. Solving needs up to 2 GB for a moment and the GPU is shared: without memory, wait and do all of it again."""
@@ -330,7 +342,8 @@ def train_run(encoder0, H, tok, task, head_name, run, seed, a):
         if best is None or v > best:
             best, best_step = v, step
             if (a.test or mix) and best_state is None:
-                best_state = {k: t.detach().to("cpu" if getattr(a, "best_on_cpu", False) else t.device, copy=True) for k, t in net.state_dict().items()}
+                away = getattr(a, "best_on_cpu", False) and not gpu_has_room(net)
+                best_state = {k: t.detach().to("cpu" if away else t.device, copy=True) for k, t in net.state_dict().items()}
             elif a.test or mix:                                             # into the same tensors: a new copy beside the old one takes twice the memory
                 for k, t in net.state_dict().items():
                     best_state[k].copy_(t)
@@ -519,7 +532,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=0, help="with --paper: this many epochs instead of those of Table 4")
     ap.add_argument("--test", action="store_true", help="final comparison only: also score the test set")
     ap.add_argument("--retry", type=int, default=0, help="repeat a broken run with seed + 10,000, at most this many times (not with --paper)")
-    ap.add_argument("--best-on-cpu", action="store_true", help="keep the best weights in main memory, for large encoders; the scores are the same")
+    ap.add_argument("--best-on-cpu", action="store_true", help="keep the best weights in main memory if the GPU has no room for them, for large encoders; the scores are the same")
     ap.add_argument("--dev-out", action="store_true", help="also save outputs for the rows held out for dev, each half from the checkpoint that was best on the other half")
     ap.add_argument("--known", nargs="*", default=[], help="other files whose runs count as done: only what they lack is run, and with --retry their broken runs are repeated")
     a = ap.parse_args()
