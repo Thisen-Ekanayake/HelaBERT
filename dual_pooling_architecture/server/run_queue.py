@@ -227,14 +227,24 @@ def free_ram_mib():
         return next(int(x.split()[1]) for x in f if x.startswith("MemAvailable:")) // 1024
 
 
-def thrashing():
-    """Is main memory so full that the server only swaps? Then more than a tenth of the last minute was lost by all processes waiting for memory (Linux measures that), and less than 3 GB are available."""
+def lost_to_memory(span):
+    """Share (%) of the last 60 or 300 seconds in which all processes waited for main memory (Linux measures it; 0 with a kernel that does not)."""
     try:
         with open("/proc/pressure/memory") as f:
-            lost = next(float(x.split("avg60=")[1].split()[0]) for x in f if x.startswith("full"))
-    except (OSError, StopIteration, IndexError, ValueError):                    # a kernel that does not measure it
-        return False
-    return lost > 10 and free_ram_mib() < 3000
+            return next(float(x.split(f"avg{span}=")[1].split()[0]) for x in f if x.startswith("full"))
+    except (OSError, StopIteration, IndexError, ValueError):
+        return 0.0
+
+
+def thrashing():
+    """Is main memory so full that the server only swaps? Then more than a tenth of the last minute was lost by all processes waiting for memory, and less than 3 GB are available."""
+    return lost_to_memory(60) > 10 and free_ram_mib() < 3000
+
+
+def settled():
+    """Has main memory been at ease for some minutes? Right after a stall much of it looks free, but the programs of other people fill it up again: on 31 December 8 GB within
+    50 seconds. After a stall the average of five minutes needs about 11 minutes to get from 100% below a tenth."""
+    return lost_to_memory(300) < 10
 
 
 def runners(pattern=RUNNER):

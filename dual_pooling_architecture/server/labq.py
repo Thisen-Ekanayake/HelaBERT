@@ -5,7 +5,7 @@ A line is "<name> <lab.py arguments>"; the job writes v3/<name>.jsonl and v3/log
 name never run at the same time (they would compute the same missing runs twice). lab.py skips runs its output already holds, so after a crash or reboot the same command goes on where it stopped. Finished jobs (exit code 0)
 are listed in v3/labq.done with a hash of the line; failed ones are retried once. touch v3/LABSTOP: start nothing new.
 A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate, and run_queue.lab_need) and the
-server has enough main memory left (run_queue.lab_ram_mib). If the main memory fills up while jobs run (other people use the
+server has enough main memory left (run_queue.lab_ram_mib) and has had no trouble with it for some minutes (run_queue.settled). If the main memory fills up while jobs run (other people use the
 server, too) and the machine only swaps for --patience seconds, nobody gets on: our jobs are stopped, which is no failure, and
 start again --rest seconds later as soon as there is room. A stopped job loses the run it was at, nothing else. If Linux itself has to
 end a program for lack of memory, it takes our job first; that is no failure either, if the job had finished a run since its start.
@@ -104,7 +104,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--gap", type=float, default=180, help="seconds before a second job starts beside another, which has its memory by then")
-    ap.add_argument("--patience", type=float, default=300, help="seconds that main memory may be full before our jobs are stopped")
+    ap.add_argument("--patience", type=float, default=120, help="seconds that main memory may be full before our jobs are stopped")
     ap.add_argument("--rest", type=float, default=600, help="seconds before a job starts again after that")
     ap.add_argument("--pending", action="store_true", help="only tell whether a queue program is missing: exit code 0 if none runs and a job is left")
     a = ap.parse_args()
@@ -126,10 +126,10 @@ def main():
         for k, (p, name) in list(running.items()):
             if p.poll() is not None:
                 del running[k]
-                ended = p.returncode == -signal.SIGKILL and size(name) > began.get(k, 0)        # not by us: by Linux, for lack of main memory
-                if halted.pop(k, None) or ended:
+                ours = halted.pop(k, None) is not None                                  # else by Linux, or a guard of the server, for lack of main memory
+                if ours or (p.returncode in (-signal.SIGKILL, -signal.SIGTERM) and size(name) > began.get(k, 0)):
                     tries[k], calm = tries.get(k, 1) - 1, time.time() + a.rest
-                    say(f"stopped {name}{' by the system' * ended}, main memory was full; it goes on when there is room")
+                    say(f"stopped {name}{'' if ours else ' by the system'}, main memory was full; it goes on when there is room")
                     continue
                 say(f"adopted job {name} ended" if isinstance(p, Adopted) else
                     f"{'done' if p.returncode == 0 else 'FAIL'} {name} (exit {p.returncode})")
@@ -152,10 +152,11 @@ def main():
                 break
             name, args = line.split(None, 1)
             need, ram = run_queue.lab_need(args.split()), run_queue.lab_ram_mib(args.split())
-            if run_queue.free_ram_mib() < ram:
-                if waits != name:
-                    say(f"{name} waits for main memory: {run_queue.free_ram_mib()} of {ram} MiB")
-                waits = name
+            room, settled = run_queue.free_ram_mib(), run_queue.settled()
+            if room < ram or not settled:
+                if waits != (name, settled):
+                    say(f"{name} waits for main memory: " + (f"{room} of {ram} MiB" if settled else f"the server lost {run_queue.lost_to_memory(300):.0f}% of the last five minutes"))
+                waits = name, settled
                 time.sleep(20)
                 break
             gate = open(run_queue.GATE, "w")

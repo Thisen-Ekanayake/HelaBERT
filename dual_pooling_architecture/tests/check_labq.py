@@ -1,7 +1,8 @@
 """The queue of lab.py jobs (server/labq.py, labq.sh), with stand-ins for lab.py and nvidia-smi in a temporary folder: a silent nvidia-smi and little main memory start nothing and
 crash nothing; after a crash the queue goes on by itself, waits for the job that still runs and starts nothing twice; a second queue program ends at once; after a reboot the watchdog
 (server/resume.sh) starts it again, but only if it does not run, is not paused and has work left; when main memory fills up, it stops its jobs, also one that an earlier
-queue program started, and goes on later without losing or repeating a finished run; the same if Linux ends a job for lack of memory.   python check_labq.py   (about two minutes)"""
+queue program started, and goes on later without losing or repeating a finished run; the same if Linux ends a job for lack of memory; right after a stall it starts
+nothing.   python check_labq.py   (about four minutes)"""
 import os
 import signal
 import subprocess
@@ -60,7 +61,7 @@ def main():
         finally:
             subprocess.run = real
         assert room < 0, (name, room)
-    assert run_queue.thrashing() is False, "this computer is short of main memory"
+    assert run_queue.thrashing() is False and run_queue.settled() is True and 0 <= run_queue.lost_to_memory(300) < 10, "this computer is short of main memory"
     assert 100 < run_queue.free_ram_mib() < 10 ** 7 and run_queue.lab_ram_mib(["--best-on-cpu"]) > run_queue.lab_ram_mib([])
     with tempfile.TemporaryDirectory() as dp:
         dp = os.path.realpath(dp)
@@ -117,6 +118,7 @@ def main():
             # 5b. main memory fills up while a job runs: a short time changes nothing, then the job is stopped (no failure) and goes on after a rest, with every run once; the same for a job
             # that an earlier queue program started
             write(os.path.join(server, "run_queue.py"), open(os.path.join(SERVER, "run_queue.py")).read() + "\n\ndef thrashing():\n    return os.path.exists(os.path.join(os.environ['DP'], 'full'))\n\n\n"
+                  "def settled():\n    return not os.path.exists(os.path.join(os.environ['DP'], 'stalled'))\n\n\n"
                   "def free_ram_mib():\n    return 500 if os.path.exists(os.path.join(os.environ['DP'], 'low')) else 99999\n")
             text = read("labq.txt")
             os.remove(os.path.join(dp, "low"))
@@ -145,7 +147,13 @@ def main():
                 os.remove(os.path.join(dp, "full"))
                 assert wait(lambda: f"done {name}" in read("logs/labq.log"), 40), read("logs/labq.log")      # noqa: B023
                 assert [eval(x)["run"] for x in read(f"{name}.jsonl").splitlines()] == [*range(20)] and f"FAIL {name}" not in read("logs/labq.log"), read(f"{name}.jsonl") + read("logs/labq.log")
-            # 5c. Linux ends a job for lack of main memory (kill -9): no failure, it goes on after a rest. If the job has not finished a run since its start, it is one
+            # 5c. Linux ends a job for lack of main memory (kill -9; some guards ask first, with kill -15): no failure, it goes on after a rest. If the job has not finished a run since
+            # its start, it is one
+            write(os.path.join(v3, "labq.txt"), line.format("nine", 5) + "\n")
+            assert wait(lambda: read("nine.jsonl").count("\n") >= 2, 40), read("logs/labq.log")
+            os.kill(eval(read("nine.jsonl").splitlines()[-1])["pid"], signal.SIGTERM)
+            assert wait(lambda: "stopped nine by the system, main memory was full" in read("logs/labq.log")), read("logs/labq.log")
+            assert wait(lambda: "done nine" in read("logs/labq.log"), 40) and [eval(x)["run"] for x in read("nine.jsonl").splitlines()] == [*range(5)], read("logs/labq.log")
             write(os.path.join(v3, "labq.txt"), line.format("eight", 5) + "\n")
             assert wait(lambda: read("eight.jsonl").count("\n") >= 2, 40), read("logs/labq.log")
             os.kill(eval(read("eight.jsonl").splitlines()[-1])["pid"], signal.SIGKILL)
@@ -157,6 +165,14 @@ def main():
             assert wait(lambda: "FAIL eight (exit -9)" in read("logs/labq.log")), read("logs/labq.log")
             assert wait(lambda: "done eight" in read("logs/labq.log"), 40), read("logs/labq.log")
             assert [eval(x)["run"] for x in read("eight.jsonl").splitlines()] == [*range(5)]
+            # 5d. a stall is just over: there is room, but nothing starts before the memory has been at ease for some minutes
+            write(os.path.join(dp, "stalled"), "")
+            write(os.path.join(v3, "labq.txt"), line.format("ten", 1) + "\n")
+            assert wait(lambda: "ten waits for main memory: the server lost" in read("logs/labq.log"), 40), read("logs/labq.log")
+            time.sleep(3)
+            assert "ten" not in read("calls.txt"), "started right after a stall"
+            os.remove(os.path.join(dp, "stalled"))
+            assert wait(lambda: "done ten" in read("logs/labq.log"), 60), read("logs/labq.log")
             write(os.path.join(dp, "low"), "")
             write(os.path.join(v3, "labq.txt"), text)
             # 6. the watchdog. The queue runs: nothing happens
