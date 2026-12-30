@@ -1,7 +1,7 @@
 """The queue of lab.py jobs (server/labq.py, labq.sh), with stand-ins for lab.py and nvidia-smi in a temporary folder: a silent nvidia-smi and little main memory start nothing and
 crash nothing; after a crash the queue goes on by itself, waits for the job that still runs and starts nothing twice; a second queue program ends at once; after a reboot the watchdog
 (server/resume.sh) starts it again, but only if it does not run, is not paused and has work left; when main memory fills up, it stops its jobs, also one that an earlier
-queue program started, and goes on later without losing or repeating a finished run.   python check_labq.py   (about two minutes)"""
+queue program started, and goes on later without losing or repeating a finished run; the same if Linux ends a job for lack of memory.   python check_labq.py   (about two minutes)"""
 import os
 import signal
 import subprocess
@@ -20,7 +20,7 @@ with open(os.path.join(os.path.dirname(out), "calls.txt"), "a") as f: f.write(na
 have = sum(1 for _ in open(out)) if os.path.exists(out) else 0
 for i in range(have, int(a[a.index("--runs") + 1])):
     time.sleep(1.0)
-    with open(out, "a") as f: f.write(json.dumps({"run": i, "pid": os.getpid()}) + "\\n")
+    with open(out, "a") as f: f.write(json.dumps({"run": i, "pid": os.getpid(), "oom": int(open("/proc/self/oom_score_adj").read())}) + "\\n")
 '''
 SMI = '''#!/bin/bash
 [ -e "$DP/silent" ] && { echo "Unable to determine the device handle for GPU"; exit 9; }
@@ -102,6 +102,7 @@ def main():
             rows = {n: [eval(x) for x in read(f"{n}.jsonl").splitlines()] for n in ("one", "two", "three")}
             assert {n: [r["run"] for r in x] for n, x in rows.items()} == {"one": [*range(6)], "two": [0, 1], "three": [0]}, rows
             assert len({r["pid"] for r in rows["one"]}) == 1, "the running job was started a second time beside itself"
+            assert {r["oom"] for x in rows.values() for r in x} == {1000}, "a job is not the first to go when main memory runs out"
             assert calls.count("one") == 2 and calls.count("two") == calls.count("three") == 1, calls         # one: once more after it ended, with nothing left to do
             assert log.index("adopted job one ended") < log.index("done one") and time.time() - t > 5, log
             assert len(read("labq.done").split("\n")) == 4 and "crashed, starting it again" in read("logs/labq.out")
@@ -144,6 +145,18 @@ def main():
                 os.remove(os.path.join(dp, "full"))
                 assert wait(lambda: f"done {name}" in read("logs/labq.log"), 40), read("logs/labq.log")      # noqa: B023
                 assert [eval(x)["run"] for x in read(f"{name}.jsonl").splitlines()] == [*range(20)] and f"FAIL {name}" not in read("logs/labq.log"), read(f"{name}.jsonl") + read("logs/labq.log")
+            # 5c. Linux ends a job for lack of main memory (kill -9): no failure, it goes on after a rest. If the job has not finished a run since its start, it is one
+            write(os.path.join(v3, "labq.txt"), line.format("eight", 5) + "\n")
+            assert wait(lambda: read("eight.jsonl").count("\n") >= 2, 40), read("logs/labq.log")
+            os.kill(eval(read("eight.jsonl").splitlines()[-1])["pid"], signal.SIGKILL)
+            assert wait(lambda: "stopped eight by the system, main memory was full" in read("logs/labq.log")), read("logs/labq.log")
+            assert wait(lambda: "start eight" in read("logs/labq.log").split("stopped eight")[1], 40), read("logs/labq.log")
+            pid = lambda: real(["pgrep", "-f", os.path.join(v3, "eight.jsonl")], capture_output=True, text=True).stdout.split()      # noqa: E731
+            assert wait(pid)
+            os.kill(int(pid()[0]), signal.SIGKILL)
+            assert wait(lambda: "FAIL eight (exit -9)" in read("logs/labq.log")), read("logs/labq.log")
+            assert wait(lambda: "done eight" in read("logs/labq.log"), 40), read("logs/labq.log")
+            assert [eval(x)["run"] for x in read("eight.jsonl").splitlines()] == [*range(5)]
             write(os.path.join(dp, "low"), "")
             write(os.path.join(v3, "labq.txt"), text)
             # 6. the watchdog. The queue runs: nothing happens

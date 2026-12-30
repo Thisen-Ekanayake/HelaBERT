@@ -7,7 +7,8 @@ are listed in v3/labq.done with a hash of the line; failed ones are retried once
 A job starts only when the GPU has room for it beside the jobs of run_queue.py (the same gate, and run_queue.lab_need) and the
 server has enough main memory left (run_queue.lab_ram_mib). If the main memory fills up while jobs run (other people use the
 server, too) and the machine only swaps for --patience seconds, nobody gets on: our jobs are stopped, which is no failure, and
-start again --rest seconds later as soon as there is room. A stopped job loses the run it was at, nothing else.
+start again --rest seconds later as soon as there is room. A stopped job loses the run it was at, nothing else. If Linux itself has to
+end a program for lack of memory, it takes our job first; that is no failure either, if the job had finished a run since its start.
 One queue program at a time. It can be stopped and started again while jobs run: it finds them by their --out and waits for
 them; when such a job has ended, its line is called once more, which finds nothing to do or does what is missing.
 Start it with labq.sh, which starts it again if it crashes. After a reboot resume.sh (cron, every 5 minutes) starts labq.sh if labq.py --pending says so (exit code 0: no queue
@@ -48,6 +49,20 @@ class Adopted:
             os.kill(int(self.pid), number)
         except ProcessLookupError:                                                      # it has just ended
             pass
+
+
+def first_to_go(pid):
+    """If Linux has to end a program for lack of main memory: this one, not one of the other users (it normally takes the largest)."""
+    try:
+        with open(f"/proc/{pid}/oom_score_adj", "w") as f:
+            f.write("1000")
+    except OSError:                                                                     # it has just ended
+        pass
+
+
+def size(name):
+    path = os.path.join(V3, f"{name}.jsonl")
+    return os.path.getsize(path) if os.path.exists(path) else 0
 
 
 def running_jobs():
@@ -102,16 +117,19 @@ def main():
     if a.pending:
         sys.exit(0 if pending() else 1)
     running, tries, idle, waits, last = {f"pid{pid}": (Adopted(pid), name) for pid, name in running_jobs().items()}, {}, 0, None, 0.0
-    full, calm, halted = None, 0.0, {}                                                  # since when main memory is full, when jobs may start again, {job stopped for that: when}
+    full, calm = None, 0.0                                                              # since when main memory is full, when jobs may start again
+    halted, began = {}, {}                                                              # {job stopped for that: when}, {job: size of its output file at its start}
     for p, name in running.values():
+        first_to_go(p.pid)
         say(f"found running: {name} (pid {p.pid})")
     while True:
         for k, (p, name) in list(running.items()):
             if p.poll() is not None:
                 del running[k]
-                if halted.pop(k, None):
+                ended = p.returncode == -signal.SIGKILL and size(name) > began.get(k, 0)        # not by us: by Linux, for lack of main memory
+                if halted.pop(k, None) or ended:
                     tries[k], calm = tries.get(k, 1) - 1, time.time() + a.rest
-                    say(f"stopped {name}, main memory was full; it goes on when there is room")
+                    say(f"stopped {name}{' by the system' * ended}, main memory was full; it goes on when there is room")
                     continue
                 say(f"adopted job {name} ended" if isinstance(p, Adopted) else
                     f"{'done' if p.returncode == 0 else 'FAIL'} {name} (exit {p.returncode})")
@@ -149,9 +167,10 @@ def main():
             todo.remove(line)
             k = key(line)
             tries[k] = tries.get(k, 0) + 1
-            log = open(os.path.join(V3, f"logs/{name}.log"), "a")
+            log, began[k] = open(os.path.join(V3, f"logs/{name}.log"), "a"), size(name)
             running[k] = (subprocess.Popen([sys.executable, LAB, "--out", os.path.join(V3, f"{name}.jsonl")]
                                            + args.split(), stdout=log, stderr=subprocess.STDOUT, cwd=DP), name)
+            first_to_go(running[k][0].pid)
             gate.close()
             waits, last = None, time.time()
             say(f"start {line}")
