@@ -8,7 +8,7 @@ A job starts only when the GPU has room for it beside the jobs of run_queue.py (
 server has enough main memory left (run_queue.lab_ram_mib) and has had no trouble with it for some minutes (run_queue.settled). If the main memory fills up while jobs run (other people use the
 server, too) and the machine only swaps for --patience seconds, nobody gets on: our jobs are stopped, which is no failure, and
 start again --rest seconds later as soon as there is room. A stopped job loses the run it was at, nothing else. If Linux itself has to
-end a program for lack of memory, it takes our job first; that is no failure either, if the job had finished a run since its start.
+end a program for lack of memory, it takes our job first; that is no failure either, unless it happens more than EARLY times in a row before the job has finished a run.
 One queue program at a time. It can be stopped and started again while jobs run: it finds them by their --out and waits for
 them; when such a job has ended, its line is called once more, which finds nothing to do or does what is missing.
 Start it with labq.sh, which starts it again if it crashes. After a reboot resume.sh (cron, every 5 minutes) starts labq.sh if labq.py --pending says so (exit code 0: no queue
@@ -28,6 +28,7 @@ import run_queue
 DP = os.environ.get("DP", "/mnt/data-new/helabert_dual_pooling")
 V3 = os.path.join(DP, "v3")
 LAB = os.path.join(DP, "repo/dual_pooling_architecture/server/lab.py")
+EARLY = 5                                                                               # a job that is ended this often in a row before its first run may be too large for the server itself
 
 
 def say(msg):
@@ -118,7 +119,7 @@ def main():
         sys.exit(0 if pending() else 1)
     running, tries, idle, waits, last = {f"pid{pid}": (Adopted(pid), name) for pid, name in running_jobs().items()}, {}, 0, None, 0.0
     full, calm = None, 0.0                                                              # since when main memory is full, when jobs may start again
-    halted, began = {}, {}                                                              # {job stopped for that: when}, {job: size of its output file at its start}
+    halted, began, early = {}, {}, {}                                                   # {job stopped for that: when}, {job: size of its output file at its start}, {job: how often in a row Linux ended it before a run was finished}
     for p, name in running.values():
         first_to_go(p.pid)
         say(f"found running: {name} (pid {p.pid})")
@@ -127,7 +128,10 @@ def main():
             if p.poll() is not None:
                 del running[k]
                 ours = halted.pop(k, None) is not None                                  # else by Linux, or a guard of the server, for lack of main memory
-                if ours or (p.returncode in (-signal.SIGKILL, -signal.SIGTERM) and size(name) > began.get(k, 0)):
+                killed = not ours and p.returncode in (-signal.SIGKILL, -signal.SIGTERM)
+                if killed:
+                    early[k] = 0 if size(name) > began.get(k, 0) else early.get(k, 0) + 1
+                if ours or (killed and early[k] <= EARLY):
                     tries[k], calm = tries.get(k, 1) - 1, time.time() + a.rest
                     say(f"stopped {name}{'' if ours else ' by the system'}, main memory was full; it goes on when there is room")
                     continue

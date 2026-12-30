@@ -68,7 +68,8 @@ def main():
         v3, server = os.path.join(dp, "v3"), os.path.join(dp, "repo/dual_pooling_architecture/server")
         write(os.path.join(server, "lab.py"), LAB)
         for x in ("labq.py", "labq.sh", "run_queue.py"):
-            write(os.path.join(server, x), open(os.path.join(SERVER, x)).read())
+            write(os.path.join(server, x), open(os.path.join(SERVER, x)).read().replace("\nEARLY = 5 ", "\nEARLY = 1 "))
+        assert "\nEARLY = 1 " in open(os.path.join(server, "labq.py")).read()
         write(os.path.join(dp, "bin/nvidia-smi"), SMI, 0o755)
         write(os.path.join(dp, "bin/python3"), f'#!/bin/bash\nexec "{sys.executable}" "$@"\n', 0o755)
         write(os.path.join(dp, "free"), "16000")
@@ -147,8 +148,8 @@ def main():
                 os.remove(os.path.join(dp, "full"))
                 assert wait(lambda: f"done {name}" in read("logs/labq.log"), 40), read("logs/labq.log")      # noqa: B023
                 assert [eval(x)["run"] for x in read(f"{name}.jsonl").splitlines()] == [*range(20)] and f"FAIL {name}" not in read("logs/labq.log"), read(f"{name}.jsonl") + read("logs/labq.log")
-            # 5c. Linux ends a job for lack of main memory (kill -9; some guards ask first, with kill -15): no failure, it goes on after a rest. If the job has not finished a run since
-            # its start, it is one
+            # 5c. Linux ends a job for lack of main memory (kill -9; some guards ask first, with kill -15): no failure, it goes on after a rest. If that happens too often in a row (here:
+            # twice) before the job has finished a run, it is one
             write(os.path.join(v3, "labq.txt"), line.format("nine", 5) + "\n")
             assert wait(lambda: read("nine.jsonl").count("\n") >= 2, 40), read("logs/labq.log")
             os.kill(eval(read("nine.jsonl").splitlines()[-1])["pid"], signal.SIGTERM)
@@ -160,9 +161,11 @@ def main():
             assert wait(lambda: "stopped eight by the system, main memory was full" in read("logs/labq.log")), read("logs/labq.log")
             assert wait(lambda: "start eight" in read("logs/labq.log").split("stopped eight")[1], 40), read("logs/labq.log")
             pid = lambda: real(["pgrep", "-f", os.path.join(v3, "eight.jsonl")], capture_output=True, text=True).stdout.split()      # noqa: E731
-            assert wait(pid)
-            os.kill(int(pid()[0]), signal.SIGKILL)
-            assert wait(lambda: "FAIL eight (exit -9)" in read("logs/labq.log")), read("logs/labq.log")
+            for n in (2, 3):
+                assert wait(pid, 40) and "FAIL eight" not in read("logs/labq.log"), read("logs/labq.log")
+                os.kill(int(pid()[0]), signal.SIGKILL)
+                assert wait(lambda: not pid()) and wait(lambda: read("logs/labq.log").count("stopped eight by the system") + read("logs/labq.log").count("FAIL eight (exit -9)") == n), read("logs/labq.log")      # noqa: B023
+            assert read("logs/labq.log").count("stopped eight by the system") == 2 and "FAIL eight (exit -9)" in read("logs/labq.log"), read("logs/labq.log")
             assert wait(lambda: "done eight" in read("logs/labq.log"), 40), read("logs/labq.log")
             assert [eval(x)["run"] for x in read("eight.jsonl").splitlines()] == [*range(5)]
             # 5d. a stall is just over: there is room, but nothing starts before the memory has been at ease for some minutes
