@@ -496,6 +496,7 @@ Mixed precision             & FP16             & BF16            \\
 \subsection{Pre-training Results}
 \label{subsec:pretraining-results}
 
+\paragraph{First generation.}
 HelaBERT-Small trained for 2 epochs ($\sim$52,000 steps). Training loss
 decreased from $\sim$10.0 to 3.69 and validation loss from $\sim$7.0 to
 3.49, with no significant overfitting observed
@@ -539,15 +540,82 @@ Total training steps   & $\sim$52,000 & $\sim$90,700 \\
   \label{fig:loss-curve-large}
 \end{figure}
 
+\paragraph{Second generation.}
+Both models trained for 20 epochs. The validation loss of \hbBase falls from 8.88 after
+500 steps to 2.44 at the end (Figure~\ref{fig:loss-curve-base}). Between steps 5{,}000
+and 14{,}000 it hardly moves and stays near 7.0; it then drops below 4.0 within the next
+6{,}000 steps. \hbSmall ends at 3.11. For both models the final checkpoint is also the
+best one on the validation set, so 20 epochs do not overfit. We used the test windows
+only once, after training: \hbBase predicts 52.8\% of the masked tokens correctly, and
+\hbSmall 44.8\% (Table~\ref{tab:pretrain-results-v2}).
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{\textbf{\hbSmall}} & \multicolumn{2}{c}{\textbf{\hbBase}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Metric} & Val. & Test & Val. & Test \\
+\midrule
+MLM loss & 3.108 & 3.140 & 2.443 & 2.477 \\
+Perplexity & 22.38 & 23.11 & 11.50 & 11.91 \\
+MLM accuracy (\%) & 45.1 & 44.8 & 53.2 & 52.8 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Pre-training results of the second generation after 185{,}880 steps, on 12{,}039 validation and 12{,}199 test windows that share no line with the training windows.}
+\label{tab:pretrain-results-v2}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\definecolor{dpV3}{HTML}{257DE0}
+\definecolor{dpA}{HTML}{F47230}
+\begin{axis}[scale only axis, width=6.3cm, height=4.0cm, xmin=0, xmax=190, xtick={0,50,100,150}, ymin=2, ymax=9.5, ytick={2,4,6,8}, ymajorgrids, grid style={black!12}, axis line style={black!40}, tick style={black!40}, tick label style={font=\footnotesize}, label style={font=\footnotesize}, xlabel={training steps (thousands)}, ylabel={MLM loss}, legend style={draw=none, fill=none, font=\footnotesize, at={(0.98,0.97)}, anchor=north east}, legend cell align=left]
+\addplot[dpA, line width=0.8pt] coordinates {(0.5,9.68) (1,8.37) (1.5,7.92) (2,7.73) (2.5,7.59) (3,7.49) (3.5,7.41) (4,7.35) (4.5,7.30) (5,7.26) (5.5,7.22) (6,7.19) (6.5,7.16) (7,7.13) (7.5,7.11) (8,7.09) (8.5,7.07) (9,7.06) (9.5,7.04) (10,7.03) (10.5,7.01) (11,7.00) (11.5,6.99) (12,6.98) (12.5,6.97) (13,6.96) (13.5,6.95) (14,6.94) (14.5,6.79) (15,6.60) (15.5,6.51) (16,6.43) (16.5,6.35) (17,6.12) (17.5,5.72) (18,5.09) (18.5,4.73) (19,4.49) (19.5,4.33) (20,4.20) (20.5,4.10) (21,4.02) (21.5,3.95) (22,3.89) (22.5,3.84) (23,3.80) (23.5,3.75) (24,3.72) (24.5,3.68) (25,3.64) (25.5,3.62) (26,3.59) (26.5,3.56) (27,3.54) (27.5,3.52) (28,3.49) (28.5,3.47) (29,3.45) (29.5,3.43) (30,3.41) (33,3.32) (36,3.24) (39,3.18) (42,3.13) (45,3.09) (48,3.05) (51,3.01) (54,2.98) (57,2.95) (60,2.92) (63,2.90) (66,2.87) (69,2.86) (72,2.84) (75,2.83) (78,2.81) (81,2.79) (84,2.78) (87,2.77) (90,2.75) (93,2.74) (96,2.73) (99,2.72) (102,2.71) (105,2.71) (108,2.69) (111,2.69) (114,2.67) (117,2.67) (120,2.66) (123,2.65) (126,2.64) (129,2.63) (132,2.63) (135,2.63) (138,2.62) (141,2.61) (144,2.61) (147,2.60) (150,2.60) (153,2.59) (156,2.58) (159,2.58) (162,2.58) (165,2.57) (168,2.57) (171,2.57) (174,2.56) (177,2.56) (180,2.56) (183,2.56) (185.5,2.56)}; \addlegendentry{training}
+\addplot[dpV3, line width=1.1pt] coordinates {(0.5,8.88) (1,7.97) (1.5,7.74) (2,7.58) (2.5,7.48) (3,7.40) (3.5,7.35) (4,7.29) (4.5,7.26) (5,7.22) (5.5,7.18) (6,7.16) (6.5,7.13) (7,7.11) (7.5,7.09) (8,7.06) (8.5,7.05) (9,7.03) (9.5,7.02) (10,7.00) (10.5,6.99) (11,6.98) (11.5,6.97) (12,6.96) (12.5,6.95) (13,6.94) (13.5,6.93) (14,6.92) (14.5,6.62) (15,6.51) (15.5,6.42) (16,6.32) (16.5,6.18) (17,5.76) (17.5,5.21) (18,4.72) (18.5,4.44) (19,4.24) (19.5,4.10) (20,3.99) (20.5,3.91) (21,3.83) (21.5,3.77) (22,3.72) (22.5,3.67) (23,3.63) (23.5,3.59) (24,3.55) (24.5,3.52) (25,3.49) (25.5,3.46) (26,3.43) (26.5,3.41) (27,3.38) (27.5,3.37) (28,3.34) (28.5,3.32) (29,3.30) (29.5,3.28) (30,3.27) (33,3.18) (36,3.11) (39,3.05) (42,3.00) (45,2.96) (48,2.92) (51,2.89) (54,2.85) (57,2.82) (60,2.80) (63,2.78) (66,2.76) (69,2.74) (72,2.72) (75,2.70) (78,2.69) (81,2.67) (84,2.66) (87,2.65) (90,2.64) (93,2.62) (96,2.61) (99,2.60) (102,2.59) (105,2.58) (108,2.57) (111,2.57) (114,2.55) (117,2.55) (120,2.54) (123,2.53) (126,2.53) (129,2.52) (132,2.52) (135,2.51) (138,2.50) (141,2.50) (144,2.49) (147,2.49) (150,2.48) (153,2.48) (156,2.47) (159,2.47) (162,2.46) (165,2.46) (168,2.46) (171,2.45) (174,2.45) (177,2.45) (180,2.45) (183,2.44) (185.5,2.44)}; \addlegendentry{validation}
+\end{axis}
+\end{tikzpicture}
+\caption{Training and validation loss of \hbBase. The training loss is averaged over 500 steps; it stays above the validation loss mainly because dropout is active only in training.}
+\label{fig:loss-curve-base}
+\end{figure}
+
+\paragraph{The losses of the two generations are not comparable.}
+The lower losses in Table~\ref{tab:pretrain-results} do not mean that the first
+generation predicts masked words better. The tokenizers differ, and predicting all
+pieces of a word is harder than predicting one piece whose neighbours are visible. Above
+all, the validation windows of the first generation overlap by half with their
+neighbours, and nine out of ten windows are training windows, so about 90\% of the
+validation text had been seen in training. The held-out windows of the second generation
+share no line with the training windows. Even so, their losses are slightly optimistic:
+no line occurs twice in the corpus, but the same news article often comes from two
+sources with small differences, and 30.7\% of all sequences of 13 tokens in the test
+windows also occur in the training windows. We therefore compare the generations by
+their results after fine-tuning (Section~\ref{sec:results}).
+
 % ----------------------------------------------------------------
 \subsection{Hardware and Environmental Impact}
 \label{subsec:hardware}
+\paragraph{First generation.}
 HelaBERT-Small was trained on a single NVIDIA RTX 4060 (8\,GB, 55\,W) for
 $\sim$16 hours, yielding an estimated footprint of $\approx$0.29\,kg
 CO$_2$eq (Sri Lanka grid: 0.329\,kg CO$_2$/kWh \cite{owid-carbon-intensity}).
 HelaBERT-Large was trained on an AMD Instinct MI300X (192\,GB, 700\,W) via
 DigitalOcean (Atlanta) for $\sim$22.5 hours, giving $\approx$6.09\,kg
 CO$_2$eq (US-SRSO grid: 0.384\,kg CO$_2$/kWh \cite{owid-carbon-intensity}).
+
+\paragraph{Second generation.}
+Both models were trained on a single consumer card, an NVIDIA RTX 4070 Ti SUPER (16\,GB),
+in Sri Lanka. A step of \hbBase takes 2.0 seconds. Its 185{,}880 steps and the 371
+evaluations add up to about 106 hours of computing at a measured power draw of about
+280\,W, that is $\approx$9.8\,kg CO$_2$eq. \hbSmall makes 3.0 steps per second and took
+about 19 hours; with the power limit of the card, 285\,W, this gives at most
+$\approx$1.8\,kg CO$_2$eq. For \hbSmall we compute the output layer of the MLM head only
+at the masked positions. The loss is the same, and a step is 1.85 times as fast. All
+estimates cover the graphics card only.
 
 % ================================================================
 \section{Fine-tuning Datasets}
