@@ -1742,6 +1742,177 @@ k\rho\sqrt{H/(n_a n_b)}$; if every token of $a$ is first compared with its best 
 $b$, the factor $\sqrt{n_b}$ is replaced by the cost of a search over $n_b$ candidates,
 about $\sqrt{2\log n_b}$.
 
+% ----------------------------------------------------------------
+\subsection{Architecture of the Solved Head}
+\label{subsec:dp-arch}
+
+Figure~\ref{fig:dp-arch} shows the head. Inputs are framed as in pre-training
+(Section~\ref{subsec:finetune-v2}). Let $\mathbf{c}$ be the final \texttt{[CLS]} state, and
+let $S_a$ and $S_b$ be the content positions of the two segments (for a single text, only
+$S_a$).
+
+\paragraph{Streams.}
+The final states $\mathbf{h}_i$, $i \in S_s$, of each segment $s$ form one stream. For a
+pair, each token is also compared with its soft match in the other segment $\bar{s}$:
+\begin{align}
+  \beta_{ij} &= \operatorname{softmax}_{j \in S_{\bar{s}}}\!\bigl(\cos(\mathbf{x}_i, \mathbf{x}_j)/t\bigr), \\
+  \mathbf{g}_i &= \sum_{j \in S_{\bar{s}}} \beta_{ij}\, \mathbf{x}_j, \label{eq:dp-match} \\
+  \mathbf{r}_i &= \bigl[\,|\mathbf{x}_i - \mathbf{g}_i|;\ \mathbf{x}_i \odot \mathbf{g}_i\,\bigr], \label{eq:dp-rel}
+\end{align}
+with $t = 0.05$, once for the token embeddings and once for the final states as
+$\mathbf{x}$. Comparing before aggregating follows \citet{parikh-etal-2016-decomposable},
+\citet{wang-jiang-2017-compare} and \citet{chen-etal-2017-enhanced}.
+
+\paragraph{Two views of every stream.}
+For a stream with vectors $\mathbf{x}_i$, $i \in S$,
+\begin{align}
+  \mathbf{m} &= \frac{1}{|S|}\sum_{i \in S} \mathbf{x}_i, \label{eq:dp-mean} \\
+  \alpha_{ik} &= \operatorname{softmax}_{i \in S}\!\bigl(\mathbf{q}_k^{\top}(\mathbf{x}_i - \mathbf{m})\bigr), \\
+  \mathbf{a}_k &= \sum_{i \in S} \alpha_{ik}\, \mathbf{x}_i, \label{eq:dp-att}
+\end{align}
+with one query $\mathbf{q}_k$ per class $k$ (for regression, one each for higher and lower
+values).
+
+\paragraph{Classifier.}
+All means and attention views are concatenated with $\mathbf{c}$ into $\mathbf{f}$, each
+feature is standardised with a fixed mean and scale from the training rows, and a linear
+layer with dropout gives the logits. Unlike the first head, we do not use layer
+normalisation here: it rescales every example, which hides how large $|\mathbf{x}_i -
+\mathbf{g}_i|$ is, that is, how good the best match is.
+
+\begin{figure*}[!htbp]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={rectangle, rounded corners=3pt, draw=black!70, thick,
+              align=center, inner sep=4pt},
+  tok/.style={rectangle, rounded corners=1.5pt, minimum width=0.8cm,
+              minimum height=0.52cm, inner sep=1pt, font=\scriptsize},
+  sega/.style={tok, draw=black!60, fill=gray!15},
+  segb/.style={tok, draw=black!60, fill=gray!35},
+  special/.style={tok, draw=black!35, densely dashed, text=black!55},
+  clstok/.style={tok, draw=teal!60!black, fill=teal!15},
+  arr/.style={-{Stealth[length=4pt,width=3pt]}, thick, black!65},
+  carr/.style={-{Stealth[length=4pt,width=3pt]}, thick, teal!60!black},
+  sarr/.style={-{Stealth[length=4pt,width=3pt]}, thick, green!40!black, densely dashed},
+  lbl/.style={font=\scriptsize, inner sep=1.5pt},
+]
+% ---- encoder and its final states
+\node[box, fill=gray!12, minimum width=11.15cm, minimum height=0.6cm] (enc) at (-0.775,0) {Pre-trained encoder};
+\node[clstok] (t0) at (-5.85,-1.05) {\texttt{[CLS]}};
+\foreach \i/\x in {1/-3.5,2/-2.6,3/-1.7} \node[sega] (a\i) at (\x,-1.05) {$\mathbf{h}_{\i}$};
+\node[special] (s1) at (-0.6,-1.05) {\texttt{[SEP]}};
+\foreach \i/\n/\x in {1/4/0.6,2/5/1.5,3/6/2.4,4/7/3.3} \node[segb] (b\i) at (\x,-1.05) {$\mathbf{h}_{\n}$};
+\node[special] (s2) at (4.3,-1.05) {\texttt{[SEP]}};
+\foreach \n in {t0,a1,a2,a3,s1,b1,b2,b3,b4,s2} \draw[arr, black!45] (enc.south -| \n) -- (\n.north);
+\draw[black!55] ($(a1.south west)+(0.02,-0.07)$) -- ++(0,-0.1) -| ($(a3.south east)+(-0.02,-0.07)$);
+\draw[black!55] ($(b1.south west)+(0.02,-0.07)$) -- ++(0,-0.1) -| ($(b4.south east)+(-0.02,-0.07)$);
+\node[lbl] (sa) at (-2.6,-1.68) {segment $a$};
+\node[lbl] (sb) at (1.95,-1.68) {segment $b$};
+
+% ---- streams
+\node[box, fill=white, minimum width=3.6cm] (st1) at (-2.6,-2.75) {token stream\\[1pt] $\mathbf{x}_i = \mathbf{h}_i$};
+\node[box, fill=white, minimum width=4.6cm] (st2) at (1.95,-2.75)
+  {relation streams (pairs)\\[1pt] $\mathbf{x}_i = \bigl[\,|\mathbf{h}_i - \mathbf{g}_i|;\ \mathbf{h}_i \odot \mathbf{g}_i\,\bigr]$};
+\coordinate (bus) at (0,-2.05);
+\draw[thick, black!65] (sa.south) -- (sa.south |- bus) -- (sb.south |- bus) -- (sb.south);
+\draw[arr] (st1.north |- bus) -- (st1.north);
+\draw[arr] (st2.north |- bus) -- (st2.north);
+\node[lbl, align=left, anchor=west] at (4.4,-2.75) {per segment; relations on embeddings\\ and on final states; $\mathbf{g}_i$: soft match\\ of token $i$ in the other segment};
+
+% ---- views
+\node[lbl, font=\small] (v1t) at (-2.3,-4.2) {\textbf{View 1:} attention};
+\node[lbl, below=1pt of v1t] (v1f) {$\mathbf{a}_k = \sum_i \alpha_{ik}\mathbf{x}_i,\ \ \boldsymbol{\alpha}_k = \mathrm{softmax}(\mathbf{q}_k^{\top}(\mathbf{x}_i - \mathbf{m}))$};
+\coordinate (v1b) at ($(v1f.south)+(-1.75,-0.62)$);
+\foreach \x/\y in {0/0.08, 1/0.48, 2/0.10} \fill[blue!55] ($(v1b)+(0.3*\x,0)$) rectangle ++(0.2,\y);
+\draw[black!45] ($(v1b)+(-0.08,0)$) -- ++(0.96,0);
+\node[lbl, anchor=west] at ($(v1b)+(1.0,0.12)$) {one informative token};
+\coordinate (v1low) at ($(v1b)+(0,-0.05)$);
+\begin{scope}[on background layer]
+  \node[box, draw=blue!50!black, fill=blue!6, inner sep=4pt, fit=(v1t)(v1f)(v1low)] (v1) {};
+\end{scope}
+\node[lbl, font=\small] (v2t) at (2.55,-4.2) {\textbf{View 2:} mean};
+\node[lbl, below=1pt of v2t] (v2f) {$\mathbf{m} = \frac{1}{|S|}\sum_{i \in S}\mathbf{x}_i$};
+\coordinate (v2b) at ($(v2f.south)+(-1.45,-0.58)$);
+\foreach \x in {0,1,2} \fill[orange!75] ($(v2b)+(0.3*\x,0)$) rectangle ++(0.2,0.2);
+\draw[black!45] ($(v2b)+(-0.08,0)$) -- ++(0.96,0);
+\node[lbl, anchor=west] (v2e) at ($(v2b)+(1.0,0.12)$) {evidence spread out};
+\coordinate (v2low) at ($(v2b)+(0,-0.05)$);
+\begin{scope}[on background layer]
+  \node[box, draw=orange!70!black, fill=orange!8, inner sep=4pt, fit=(v2t)(v2f)(v2e)(v2low)] (v2) {};
+\end{scope}
+\coordinate (mid) at (0,-3.42);
+\draw[thick, black!65] (st1.south) -- (st1.south |- mid) -- (st2.south |- mid) -- (st2.south);
+\draw[arr] (v1.north |- mid) -- (v1.north);
+\draw[arr] (v2.north |- mid) -- (v2.north);
+
+% ---- classifier
+\node[box, fill=violet!8, minimum width=11.15cm, minimum height=0.6cm] (cat) at (-0.775,-6.35)
+  {$\mathbf{f} = \bigl[\,\mathbf{c};\ \mathbf{m}\text{'s};\ \mathbf{a}_k\text{'s}\,\bigr]$, each feature standardised};
+\node[box, fill=purple!7, below=0.4cm of cat] (lin) {Dropout $\to$ Linear $(\mathbf{W}, \mathbf{b})$, fixed};
+\node[box, fill=yellow!15, rounded corners=8pt, right=0.6cm of lin] (out) {$\hat{\mathbf{y}}$};
+\draw[carr] (t0.south) -- (t0.south |- cat.north) node[pos=0.5, left, lbl, text=teal!50!black] {$\mathbf{c}$};
+\draw[arr] (v1.south) -- (v1.south |- cat.north);
+\draw[arr] (v2.south) -- (v2.south |- cat.north);
+\draw[arr] (cat.south) -- (lin.north);
+\draw[arr] (lin.east) -- (out.west);
+
+% ---- closed-form start
+\node[box, draw=green!40!black, fill=green!6, align=left, font=\scriptsize, anchor=north west, text width=3.9cm] (cf) at (5.35,-4.0)
+  {\textbf{Closed-form solution} (training rows, encoder not yet tuned)\\[2pt]
+   1.\ M: ridge on $[\mathbf{c}; \mathbf{m}\text{'s}] \to \boldsymbol{\delta}_k$\\[1pt]
+   2.\ E: $\mathbf{q}_k = \boldsymbol{\delta}_k / \mathrm{sd}(\boldsymbol{\delta}_k^{\top}(\mathbf{x}_i {-} \mathbf{m}))$\\[1pt]
+   3.\ M: ridge on $\mathbf{f} \to \mathbf{W}, \mathbf{b}$\\[1pt]
+   Steps 2 and 3 twice; each row is read with queries fitted without it.};
+\draw[sarr] (cf.south) |- ($(lin.east)+(0,-0.42)$) -| (lin.south);
+\draw[sarr] ($(cf.west)+(0,0.35)$) -- ++(-0.28,0) |- ($(v1.north)+(1.2,0.18)$) -- ($(v1.north)+(1.2,0)$);
+\end{tikzpicture}
+\caption{The solved dual pooling head. Every segment gives a stream of its final token
+states and, for a pair, streams of relations between each token and its soft match in the
+other segment (on the embeddings and on the final states). Each stream is pooled twice:
+\textbf{View~1} (blue) is an attention with one query per class and answers for evidence in
+a single token, \textbf{View~2} (orange) is a mean and answers for evidence that is spread
+out. The \texttt{[CLS]} state $\mathbf{c}$ is kept (teal). Queries and classifier start at a
+closed-form solution (green, dashed) and stay there; only the encoder is fine-tuned.}
+\label{fig:dp-arch}
+\end{figure*}
+
+\paragraph{What changed since the first head.}
+The first head (Figure~\ref{fig:coattn-arch}) also has two views, a softmax and a sigmoid
+pooling of the same affinity scores. Four things are different here. The second view is a
+plain mean, which needs no scores and can therefore provide the queries of the first. The
+attention has one query per class, taken from the training rows, instead of one learned
+affinity with \texttt{[CLS]}. The two texts of a pair are pooled on their own, and their
+tokens are compared with each other. And the classifier is a single linear layer that also
+reads \texttt{[CLS]}, so the standard head is a special case.
+
+% ----------------------------------------------------------------
+\subsection{Two Views, Two Kinds of Evidence}
+\label{subsec:dp-design}
+
+The two views are the sufficient statistics of two limiting cases. Let the tokens of a text
+be $\mathcal{N}(\mathbf{0}, \boldsymbol{\Sigma})$ in one class, and let the other class
+shift some of them by $\boldsymbol{\delta}$. If all are shifted, the log-likelihood ratio is
+linear in the mean $\mathbf{m}$. If one token at an unknown position is shifted, then with
+$\ell_i = \boldsymbol{\delta}^{\top}\boldsymbol{\Sigma}^{-1}\mathbf{h}_i -
+\frac{1}{2}\boldsymbol{\delta}^{\top}\boldsymbol{\Sigma}^{-1}\boldsymbol{\delta}$ it is
+\begin{equation}
+  \log \frac{1}{n}\sum_i e^{\ell_i} = \sum_i \alpha_i \ell_i - \mathrm{KL}\bigl(\boldsymbol{\alpha} \,\|\, \mathrm{uniform}\bigr)
+  \label{eq:dp-lme}
+\end{equation}
+with $\boldsymbol{\alpha} = \operatorname{softmax}(\boldsymbol{\ell})$: the score of the
+attention-pooled state minus a penalty for the search, and $\alpha_i$ is the posterior
+probability that token $i$ is the informative one. The queries of the attention view are
+thus not free parameters: they are the class directions
+$\boldsymbol{\Sigma}^{-1}\boldsymbol{\delta}_k$, which the mean view can estimate.
+
+Offensive language detection shows that they point at the evidence. Its annotators also
+marked the offensive words of each text, which no head is shown. On the offensive
+development texts (\hbSmall, three splits), the attention weights of our queries separate
+marked from unmarked words with an area under the ROC curve of $0.95$ before any
+fine-tuning, from the labels of whole texts alone, and of $0.97$ after it. The attention of
+the first head starts at $0.52$, which is chance, and reaches $0.92$ after five epochs.
+
 % ================================================================
 \section{Discussion}
 \label{sec:discussion}
