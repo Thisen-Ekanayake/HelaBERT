@@ -13,8 +13,9 @@ each epoch end, score = the best dev value of the task metric. What differs, non
 --paper runs the protocol of the paper instead, for its four tasks (category, source, style, sentiment): the settings of its Table 4,
 batches of 16, weight decay 0.01 (not on biases and norms), 6% warmup, and five seeds, each with its own stratified 80/20
 train/test split of all rows. The model after the last epoch is scored; nothing is selected. The test score after every epoch is
-recorded too, because the paper reports the best epoch and the best of its seeds by test score. --paper dry does the same inside
-the training file only, to try things out without touching a test row. --epochs N trains N epochs instead of those of Table 4.
+recorded too, to show how large the numbers get if the epoch and the seed are picked by test score (the paper picks only the seed that way,
+the epoch on a fifth of the training file). --paper dry does the same inside the training file only, to try things out without touching a
+test row. --epochs N trains N epochs instead of those of Table 4.
 
 --retry N repeats a broken run (see broken()) on the same split with seed + 10,000, at most N times, like the harness does; every
 attempt is recorded (attempt 0, 1, ...), and the last one counts (ablation_plan.md 8.39).
