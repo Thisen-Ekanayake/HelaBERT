@@ -79,30 +79,47 @@ allocate limited capacity to low-resource languages, and dedicated
 monolingual models consistently outperform them on downstream tasks
 \cite{martin-etal-2020-camembert,delobelle-etal-2020-robbert}.
 
-Although Sinhala has received increasing attention in recent years, the available resources remain limited compared with those for high-resource languages. Existing Sinhala-specific efforts have primarily focused on developing individual datasets, task-specific systems, or pretrained models under relatively constrained data and computational settings. In particular, there is still limited evidence on the extent to which large-scale Sinhala-specific pre-training can improve performance across diverse downstream tasks when models are evaluated under a consistent experimental protocol. This gap is important because the benefits of language-specific pre-training may depend not only on the amount of available text, but also on how the language's morphology and script are represented during tokenization and pre-training. A systematic evaluation is therefore needed to determine whether scaling Sinhala-specific pre-training provides consistent advantages over multilingual alternatives and existing Sinhala language models.
+Although Sinhala has received increasing attention in recent years, the available resources remain limited compared with those for high-resource languages. Existing Sinhala-specific efforts have primarily focused on developing individual datasets, task-specific systems, or pretrained models under relatively constrained data and computational settings. In particular, there is still limited evidence on the extent to which large-scale Sinhala-specific pre-training can improve performance across diverse downstream tasks when models are evaluated under a consistent experimental protocol. A first benchmark for Sinhala encoders, Sinhala-GLUE, has appeared only recently \cite{ranasinghe-etal-2025-sinhala}. This gap is important because the benefits of language-specific pre-training may depend not only on the amount of available text, but also on how the language's morphology and script are represented during tokenization and pre-training. A systematic evaluation is therefore needed to determine whether scaling Sinhala-specific pre-training provides consistent advantages over multilingual alternatives and existing Sinhala language models.
 
-Beyond the choice of pre-trained language model, the design of the downstream classification architecture can also influence performance, particularly for low-resource languages where task-specific supervision is limited. The conventional approach of applying a linear classifier to the final \texttt{[CLS]} representation compresses the information encoded across the input sequence into a single vector. While this representation is often effective, it may not fully exploit token-level information that is particularly relevant for tasks involving sentiment classification, writing style, and news source/category classification. We therefore investigate a dual pooling classification head that explicitly models the interaction between the \texttt{[CLS]} representation and the sequence of token representations. Rather than assuming that this richer architecture is universally beneficial, we evaluate it across four tasks to examine both its gains and its limitations.
+Beyond the choice of pre-trained language model, the design of the downstream classification architecture can also influence performance, particularly for low-resource languages where task-specific supervision is limited. The conventional approach of applying a linear classifier to the final \texttt{[CLS]} representation compresses the information encoded across the input sequence into a single vector. While this representation is often effective, it may not fully exploit token-level information that is particularly relevant for tasks involving sentiment classification, writing style, and news source/category classification. We therefore investigate a dual pooling classification head that explicitly models the interaction between the \texttt{[CLS]} representation and the sequence of token representations. Rather than assuming that this richer architecture is universally beneficial, we evaluate it across several tasks and encoders to examine both its gains and its limitations.
 
-To address these gaps, we introduce \textbf{HelaBERT}, a family of two BERT-based masked
-language models pre-trained from scratch on $\sim$1 billion tokens of
-Sinhala text, using a SentencePiece Unigram tokenizer designed for
-Sinhala's agglutinative morphology and complex script. We fine-tune
-both models on four Sinhala text classification tasks --- news
-category, news source, sentiment, and writing style --- and compare
-against existing multilingual and monolingual baselines under a
-common evaluation protocol. Beyond the standard \texttt{[CLS]}-linear
-classification head, we propose a \textbf{dual pooling} head that
-pools the token sequence twice under a single
-\texttt{[CLS]}-conditioned attention map, and we analyze
-systematically when this richer aggregation helps and when it does
-not. Our main contributions are:
+To address these gaps, we introduce \textbf{HelaBERT}, a family of four BERT-based masked
+language models pre-trained from scratch on Sinhala text, in two generations and two sizes.
+The first generation, HelaBERT-Small and HelaBERT-Large, was trained on $\sim$1 billion
+tokens, using a SentencePiece Unigram tokenizer designed for Sinhala's agglutinative
+morphology and complex script. The second generation, \hbSmall and \hbBase, keeps the two
+architectures and renews what surrounds them: a larger and cleaner corpus, the tokenizer,
+the input format, and longer training. We fine-tune the models on four Sinhala text
+classification tasks --- news category, news source, sentiment, and writing style --- and on
+the six tasks of Sinhala-GLUE \cite{ranasinghe-etal-2025-sinhala}, and compare against
+existing multilingual and monolingual baselines.
+
+Beyond the standard \texttt{[CLS]}-linear classification head, we propose a \textbf{dual
+pooling} head that pools the token sequence twice under a single \texttt{[CLS]}-conditioned
+attention map, and we analyze systematically when this richer aggregation helps and when it
+does not. On the same tasks its gains for the first generation do not return with the
+second. We trace this to a cause that concerns every classification head: at the usual
+learning rates, a head hardly leaves its random start, so that what it pools is hardly read.
+This leads to a \textbf{solved dual pooling} head, which also pools each text twice,
+uniformly and with one attention query per class, but computes the queries and the
+classifier in closed form before fine-tuning starts. Our main contributions are:
 \begin{enumerate}
-  \item Two BERT-based models: \raisebox{-2.2pt}{\includegraphics[scale=0.09]{images/huggingface.png}} \href{https://huggingface.co/ThisenEkanayake/HelaBERT}{\texttt{HelaBERT-Small}} and \raisebox{-2.2pt}{\includegraphics[scale=0.09]{images/huggingface.png}} \href{https://huggingface.co/ThisenEkanayake/HelaBERT\_Large}{\texttt{HelaBERT\_Large}}, with a SentencePiece Unigram tokenizer tailored to Sinhala
-        morphology;
+  \item Four BERT-based models. The first generation is public: \raisebox{-2.2pt}{\includegraphics[scale=0.09]{images/huggingface.png}} \href{https://huggingface.co/ThisenEkanayake/HelaBERT}{\texttt{HelaBERT-Small}} and \raisebox{-2.2pt}{\includegraphics[scale=0.09]{images/huggingface.png}} \href{https://huggingface.co/ThisenEkanayake/HelaBERT\_Large}{\texttt{HelaBERT\_Large}}, with a SentencePiece Unigram tokenizer tailored to Sinhala
+        morphology.
+        % second generation: add the links here once the models are public
+        In the second generation, \hbBase (110 million parameters) is ahead of
+        XLM-R-Base, which is 2.5 times as large, on all five comparable tasks of
+        Sinhala-GLUE, and \hbSmall (23 million) is 5.6 points ahead of SinBERT-Large
+        on average;
+  \item A cleaning pipeline for Sinhala web text, with counts of the encoding
+        errors, copies, and overlaps that it finds in public corpora, and the resulting
+        corpus of 1.23 billion tokens;
   \item A fine-tuning evaluation on four Sinhala classification
         benchmarks using 5 independent seed runs following the
         methodology of \citet{dhananjaya-etal-2022-bertifying}, enabling
-        direct comparison with SinBERT (\citet{dhananjaya-etal-2022-bertifying}) and other baselines; and
+        direct comparison with SinBERT (\citet{dhananjaya-etal-2022-bertifying}) and other baselines,
+        and an evaluation on Sinhala-GLUE, where a missing input frame alone
+        costs up to 14.9 points;
   \item A dual pooling classification head evaluated across all four
         tasks, yielding consistent gains on sentiment analysis
         ($+$3.9--5.6 macro-F$_1$ points in the best run; $+$2.3--4.8
@@ -110,16 +127,24 @@ not. Our main contributions are:
         news category classification for HelaBERT-Small ($+$3.1 points;
         $+$2.0 on average),
         while demonstrating that the standard head remains competitive
-        on very short-input tasks such as news source classification.
+        on very short-input tasks such as news source classification. We also
+        show that these gains do not carry over to the second generation; and
+  \item A solved dual pooling head, derived from an analysis of why pooled views
+        are not read. Averaged over four tasks of Sinhala-GLUE, it is significantly ahead of
+        the standard head with five of six encoders, by 2.4 to 11.2 points, most of it on
+        tasks that compare two texts. With 250 labelled texts, the lead is 9.9 points for
+        \hbSmall. Ablations show which of its parts matter, and where
+        it does not help.
 \end{enumerate}
 
 Section~\ref{sec:related} situates HelaBERT relative to prior
 multilingual and Sinhala-specific models; Sections~\ref{sec:pretraining}--\ref{sec:finetuning}
 describe pre-training and fine-tuning; Section~\ref{sec:results}
 compares HelaBERT against baselines; Section~\ref{sec:coattn}
-introduces and analyzes the dual pooling head; and
-Section~\ref{sec:discussion} discusses broader implications and
-limitations.
+introduces and analyzes the dual pooling head;
+Section~\ref{sec:dp-solved} explains its limits and develops the solved
+head; and Sections~\ref{sec:discussion} and~\ref{sec:limitations} discuss
+broader implications and limitations.
 
 % ================================================================
 \section{Related Work}
