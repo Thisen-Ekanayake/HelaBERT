@@ -3204,11 +3204,25 @@ overcome multilingual capacity dilution. It also outperforms
 SinBERT-Large on all four tasks despite SinBERT using the stronger
 RoBERTa recipe. We attribute this to HelaBERT's substantially larger
 corpus ($\sim$1.1B vs.\ $\sim$192M tokens) and its Sinhala-specific
-SentencePiece Unigram tokenizer, which better handles agglutinative
-morphology than BPE trained on a multilingual vocabulary.
+SentencePiece Unigram tokenizer, which we expect to handle agglutinative
+morphology better than the byte-level BPE of SinBERT.
 The only task where HelaBERT-Large trails XLM-R-large is writing
 style ($-$0.7 pp), likely due to XLM-R's cross-lingual exposure to
 diverse document styles providing complementary inductive biases.
+
+\paragraph{What the second generation adds.}
+\hbSmall and \hbBase have the architecture and the size of the first two models. Their gains
+(Tables~\ref{tab:four-tasks-v2} and~\ref{tab:glue-results}) therefore come from what
+surrounds the network: the corpus, the tokenizer, the input frame, the masking of whole
+words, and more passes over the data. We changed all of these at once and cannot say what
+each of them is worth. On Sinhala-GLUE, \hbBase is above XLM-R-Base on all five comparable
+tasks with 40\% of its parameters, and \hbSmall is 5.6 points above SinBERT-Large with less
+than a fifth. Training on Sinhala alone thus makes up for a good deal of size. Size still
+counts, though: multilingual encoders that are 2.5 to 5.2 times as large as \hbBase reach
+81.0 to 82.8 on average against its 80.0, and the three Sinhala encoders with 24 layers are
+3.6 to 4.1 points ahead of it. The gap is widest on tasks with pairs of texts
+(Section~\ref{subsec:results-glue}), and for these the next points show a cheaper remedy
+than a larger encoder.
 
 \paragraph{When does dual pooling help?}
 The task-level pattern reported in
@@ -3226,8 +3240,55 @@ where it does not help alongside where it does. The framing also
 predicts that span-sensitive tasks of moderate input length ---
 aspect-based sentiment, stance detection, claim verification --- are
 the most promising candidates for the head, and that its benefit
-should be a property of the task rather than of HelaBERT specifically;
-both predictions remain to be tested.
+should be a property of the task rather than of HelaBERT specifically.
+
+\paragraph{The predictions, tested.}
+The later experiments test this account on better encoders (Section~\ref{subsec:coattn-v2})
+and on encoders other than HelaBERT (Section~\ref{subsec:dp-encoders}), and it does not hold
+up. Sentiment, which had gained most, gains nothing that we can show with the second
+generation. The two tasks of Sinhala-GLUE that come closest to the description do not gain
+either: in SA a comment has to be judged together with the article that it answers, and in
+OLD a few words make a tweet offensive, but the lead of the first dual pooling head over the
+standard head lies between $-0.8$ and $1.7$ points for the six encoders and changes its
+sign. The head does help on STS, by 4.7 to 6.5 points with every one of the six encoders.
+The benefit is thus a property of the task, as predicted, but of a task that the account did
+not name: two short sentences and only 3{,}200 rows to train on. And most of it is not due
+to the pooling, since a standard head that starts at the best constant prediction stays only
+0.6 points behind on average (between 2.6 points ahead of the first dual pooling head and
+3.8 behind it).
+
+Section~\ref{sec:dp-solved} leads to another account. What a pooled view contributes depends
+on whether the head reads it, and this depends on the start of the head, the number of
+steps, and the number of labelled rows. The results of the first generation are compatible
+with it: the two tasks that gained, Sentiment and News Category, are the two with the fewest
+texts. We have not repeated those experiments, however.
+
+\paragraph{Which head for which task?}
+The solved dual pooling head is worth its cost where training is short, labelled data are
+few, or pairs of texts are compared. With 250 labelled rows it is 9.9 points ahead of the
+standard head and with 1{,}000 rows 5.8 (Table~\ref{tab:dp-few}); after one epoch on single
+texts it is 6.2 to 6.6 points ahead (Table~\ref{tab:dp-paper}). Solved on the pre-trained
+\hbSmall, without any fine-tuning, it already reaches 87.3 on News Category, 57.6 on News
+Source, 65.4 on Sentiment, and 97.8 on Writing Style, where all epochs of fine-tuning with
+the standard head give 88.6, 62.7, 68.8, and 97.4. For single texts with thousands of
+labelled rows and the full number of epochs, the standard head does nearly as well (0.4 to
+0.6 points behind on average) and is simpler. Whoever stays with it should at least start
+its last layer at the best constant prediction. This costs nothing, and on STS it brings 5
+points with \hbSmall.
+
+\paragraph{What we learned about evaluating encoders.}
+Five things matter here as much as many a modelling decision. (i)~A tokenizer that does not
+add \texttt{[CLS]} and \texttt{[SEP]} cost up to 14.9 points without any error message
+(Section~\ref{subsec:results-framing}). (ii)~If the random seed is fixed, all runs share one
+random head, and a lucky draw looks like a better head (Section~\ref{subsec:dp-results}).
+(iii)~Some runs never start to learn and others break down; whether they are repeated,
+averaged, or left out can decide a comparison, so their number has to be reported. (iv)~The
+learning rate and the number of epochs that a benchmark prescribes favour heads that have
+little left to learn. If every head gets its best learning rate, the lead of the solved head
+on STS shrinks by more than a third (Section~\ref{subsec:dp-training}). (v)~Evaluation texts
+stand in the web corpora on which encoders are pre-trained
+(Appendix~\ref{sec:appendix-overlap}). None of this is specific to Sinhala, but it weighs
+more where a language has few datasets and each of them is small.
 
 % ================================================================
 \section{Limitations}
