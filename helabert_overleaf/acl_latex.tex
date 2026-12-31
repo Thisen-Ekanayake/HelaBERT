@@ -20,6 +20,14 @@
 \usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
 \usepackage{graphicx}
 \usepackage{comment}
+\usepackage{xspace}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.17}
+
+% Names of the second-generation models. To rename them everywhere, change these two lines.
+\newcommand{\hbSmall}{HelaBERT-Small-v2\xspace}
+\newcommand{\hbBase}{HelaBERT-Base\xspace}
 
 \title{HelaBERT: Enhancing Sinhala Language Understanding with Dual Pooling Classification Head}
 
