@@ -141,6 +141,12 @@ Language-specific models for French (CamemBERT;
 pattern across diverse, morphologically rich settings. HelaBERT follows
 this line of work for Sinhala.
 
+Two later multilingual encoders are among the baselines of Sinhala-GLUE, on which
+we evaluate as well. InfoXLM \cite{chi-etal-2021-infoxlm} continues the training of
+XLM-R with a contrastive objective over translated sentences, and RemBERT
+\cite{chung-etal-2021-rethinking} gives more of its parameters to the encoder layers
+by using smaller input embeddings.
+
 \subsection{Pre-trained Language Models for Sinhala}
 
 \paragraph{SinBERT.}
@@ -158,6 +164,26 @@ Sinhala LLM via continual pre-training of Llama-3-8B
 \cite{grattafiori2024llama}. HelaBERT and SinLlama are
 complementary: a lightweight encoder for classification and sequence
 labelling versus a generative model for instruction-following.
+
+\paragraph{Raja, Koliya, and Mahasen.}
+\citet{ranasinghe-etal-2025-sinhala} collected a Sinhala corpus of 1.5
+billion tokens, counted as words between spaces, and pre-trained three
+encoders of about 370 million parameters on it: Raja (BERT), Koliya
+(RoBERTa), and Mahasen (ELECTRA; \citealt{clark-etal-2020-electra}). With
+them they introduced Sinhala-GLUE, the first benchmark of this kind for
+Sinhala. On its average, all three are ahead of SinBERT, and Raja and Koliya
+also of every multilingual encoder that was tested. The corpus and the data of the benchmark are
+public, and we use both: a part of the corpus for pre-training the second
+generation of HelaBERT (Section~\ref{subsec:pretraining-data}), and the
+benchmark for its evaluation (Section~\ref{subsec:results-glue}). We found
+no public copy of the three encoders, so that we compare with their printed
+scores only.
+
+\paragraph{Models without a paper.}
+Several Sinhala encoders have been released on public model hubs without a
+description. In Section~\ref{subsec:dp-encoders} we use one of them, a
+RoBERTa of base size trained on the Sinhala part of mC4
+\cite{xue-etal-2021-mt5}, to test our classification head.
 
 \subsection{Sinhala News Category Classification}
 
@@ -192,13 +218,55 @@ models already report near-ceiling performance.
 \subsection{Sinhala Sentiment Analysis}
 
 Pre-transformer work established strong baselines using Word2Vec and
-fastText embeddings \cite{senevirathne2020sentiment} and
+fastText embeddings \cite{10.1145/3445035} and
 hierarchical attention and capsule networks
-\cite{10.1145/3445035}.
+\cite{senevirathne2020sentiment}.
 HelaBERT extends this line
 of work with a dual pooling classification head that operates over the intra-sequence
 interaction between the \texttt{[CLS]} token and the remaining token
 representations.
+
+\subsection{Pooling and Classification Heads}
+\label{subsec:related-heads}
+
+\paragraph{Pooling.}
+Additive attention \cite{bahdanau2015neural} became a way of pooling a text with
+hierarchical attention networks \cite{yang-etal-2016-hierarchical}, which learn one
+query per level, and with structured self-attention, which reads the same states
+several times with different queries \cite{lin2017structured}.
+\citet{mullenbach-etal-2018-explainable} give every label a query of its own. For
+sentence embeddings from BERT, the mean over the tokens is usually better than
+\texttt{[CLS]} \cite{reimers-gurevych-2019-sentence}. Closest to our first dual pooling
+head is MaxPoolBERT \cite{behrendt-etal-2025-maxpoolbert}, which refines the
+\texttt{[CLS]} vector by pooling over layers and tokens and gains most on the small tasks
+of GLUE. We also find the largest gains where labelled data are few, but trace them to
+something else: whether the head reads its pooled views at all
+(Section~\ref{subsec:dp-diagnosis}).
+
+\paragraph{The start of the head.}
+A new head starts at random, so that its first gradients say little about the task and
+still change a trained encoder. ULMFiT therefore unfreezes the encoder step by step
+\cite{howard-ruder-2018-universal}.
+\citet{kumar-etal-2022-finetuning} show that fine-tuning under a random head can distort
+good features, and train the head alone before the rest; \citet{ren-etal-2023-prepare}
+study how long this first phase should be. Vision transformers start a new head at zero
+\cite{dosovitskiy-etal-2021-image}. On the other side, \citet{hoffer-etal-2018-fix} show
+that a classifier can stay at its random start, because the features adapt to it. Our
+solved head joins the two: it is fitted before fine-tuning, in closed form and including
+its attention queries, and then stays fixed.
+
+\paragraph{Comparing two texts.}
+Decomposable attention \cite{parikh-etal-2016-decomposable}, compare-aggregate models
+\cite{wang-jiang-2017-compare}, and ESIM \cite{chen-etal-2017-enhanced} match the tokens
+of two texts before they aggregate. Encoders like BERT read both texts at once and leave
+the matching to their layers. We bring the comparison back into the head, without any
+parameters of its own.
+
+\paragraph{Failed runs.}
+\citet{mosbach-etal-2021-stability} show that fine-tuning BERT can fail when gradients
+vanish early in training. We meet such runs with several encoders, report how often they
+occur under each head, and replace them by the same rule for all heads
+(Sections~\ref{subsec:dp-experiments} and \ref{subsec:dp-stability}).
 
 % ================================================================
 \section{HelaBERT Pre-training}
