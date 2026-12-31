@@ -670,6 +670,7 @@ Longer-form Sinhala text across four styles: \textsc{news},
 
 % ----------------------------------------------------------------
 \subsection{Dataset Overview}
+\label{subsec:dataset-overview}
 
 Table~\ref{tab:datasets} summarises statistics for all four datasets.
 
@@ -897,17 +898,25 @@ the full 80\% and nothing is selected.
 \section{Results: Comparison with Baselines}
 \label{sec:results}
 
+All scores in this section use the standard or the default head. We first compare the
+first generation with published baselines on the first four tasks, then the two
+generations with each other, and then all four models with the encoders of Sinhala-GLUE.
+
+% ----------------------------------------------------------------
+\subsection{The First Generation on the First Four Tasks}
+\label{subsec:results-first}
+
 Table~\ref{tab:comparison} reports macro-F$_1$ scores for HelaBERT-Small
 and HelaBERT-Large alongside baseline results reported by
 \citet{dhananjaya-etal-2022-bertifying}. The baselines include LaBSE,
 LASER, XLM-R (base and large), SinBERT$_O$, SinhalanBERT$_O$,
 SinBERT-Small, and SinBERT-Large, all evaluated on the same News
 Category, News Source, and Writing Style datasets. We adopt this
-baseline set because SinBERT remains the only publicly released
-Sinhala transformer encoder, so reusing the figures of
-\citet{dhananjaya-etal-2022-bertifying} on their own datasets and
-evaluation protocol provides the closest available basis for
-comparison. As noted in
+baseline set because its scores were measured on the same datasets, so reusing
+the figures of \citet{dhananjaya-etal-2022-bertifying} and their evaluation
+protocol provides the closest available basis for
+comparison. Encoders that appeared later are compared in
+Section~\ref{subsec:results-glue}. As noted in
 Section~\ref{subsec:sentiment-dataset}, sentiment results for HelaBERT
 are \textbf{not directly comparable} to the baselines due to the use of
 a different three-class dataset; they are included for completeness with
@@ -974,6 +983,159 @@ on this task.
 As discussed, HelaBERT-Small (65.34\%) and HelaBERT-Large (64.60\%) were
 evaluated on a three-class dataset. The baseline figures are shown for
 reference only and should not be interpreted as performance comparisons.
+
+% ----------------------------------------------------------------
+\subsection{The Second Generation on the First Four Tasks}
+\label{subsec:results-four}
+
+Table~\ref{tab:four-tasks-v2} compares the two generations at the same size. The second
+one has the higher mean score in all eight comparisons, by 2.6 points on average for the
+small model and by 3.8 points for the base model. The largest difference is on Sentiment
+(3.4 and 8.9 points). \hbSmall even has a higher average than HelaBERT-Large, which has
+almost five times as many parameters (79.35 against 77.38).
+
+\begin{table*}[!htbp]
+\centering
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Encoder} & \textbf{News Cat.} & \textbf{News Src.} & \textbf{Sentiment} & \textbf{Writing} & \textbf{Mean} \\
+\midrule
+HelaBERT-Small & 86.07 {\scriptsize$\pm$ 0.33} & 59.68 {\scriptsize$\pm$ 0.25} & 65.37 {\scriptsize$\pm$ 2.01} & 95.81 {\scriptsize$\pm$ 0.18} & 76.73 \\
+\hbSmall & 88.57 {\scriptsize$\pm$ 0.73} & 62.65 {\scriptsize$\pm$ 0.28} & 68.79 {\scriptsize$\pm$ 1.61} & 97.40 {\scriptsize$\pm$ 0.22} & 79.35 \\
+\midrule
+HelaBERT-Large & 88.41 {\scriptsize$\pm$ 1.08} & 61.99 {\scriptsize$\pm$ 0.12} & 61.68 {\scriptsize$\pm$ 1.31} & 97.45 {\scriptsize$\pm$ 0.24} & 77.38 \\
+\hbBase & 91.00 {\scriptsize$\pm$ 0.80} & 64.65 {\scriptsize$\pm$ 0.38} & 70.55 {\scriptsize$\pm$ 1.02} & 98.39 {\scriptsize$\pm$ 0.22} & 81.15 \\
+\bottomrule
+\end{tabular}
+\caption{The two generations on the first four tasks: macro-F$_1$ (\%) with the standard head, mean and standard deviation over five seeds. The protocols differ (see text), so the comparison is approximate.}
+\label{tab:four-tasks-v2}
+\end{table*}
+
+Part of these differences may come from the protocol. The runs of the second generation
+train on 80\% of all texts, those of the first generation on 64\%, because the first
+protocol holds out a validation part. The test texts are different, too, and News Source
+uses the repaired file (Section~\ref{subsec:dataset-overview}). Sinhala-GLUE, where all
+models are run in the same way, gives a cleaner comparison.
+
+% ----------------------------------------------------------------
+\subsection{Sinhala-GLUE}
+\label{subsec:results-glue}
+
+Table~\ref{tab:glue-results} places our scores beside the published ones of the benchmark.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+\textbf{Encoder} & \textbf{Layers} & \textbf{Params} & \textbf{SA} & \textbf{OLD} & \textbf{NHP} & \textbf{STS} & \textbf{NER} & \textbf{Mean} & \textbf{OTD}$^\ddagger$ \\
+\midrule
+\multicolumn{10}{l}{\textit{Sinhala encoders, published scores}} \\
+Raja (BERT) & 24 & 368 & 79.06 & 84.01 & 80.32 & 82.34 & 94.56 & 84.06 & 75.16 \\
+Mahasen (ELECTRA) & 24 & 368 & 78.86 & 83.78 & 80.11 & 81.89 & 94.15 & 83.76 & 75.04 \\
+Koliya (RoBERTa) & 24 & 368 & 78.23 & 83.89 & 80.16 & 81.18 & 94.32 & 83.56 & 74.67 \\
+SinBERT-Large & 12 & 125 & 61.63 & 81.12 & 71.56 & 59.13 & 81.08 & 70.90 & 62.31 \\
+SinBERT-Small & 6 & 66 & 59.11 & 80.86 & 69.87 & 53.55 & 77.89 & 68.26 & 60.58 \\
+\midrule
+\multicolumn{10}{l}{\textit{Multilingual encoders, published scores}} \\
+InfoXLM-Large & 24 & 559 & 77.56 & 83.89 & 79.12 & 79.16 & 94.03 & 82.75 & 73.78 \\
+RemBERT & 32 & 575 & 73.45 & 83.85 & 78.88 & 81.06 & 93.91 & 82.23 & 72.98 \\
+XLM-R-Large & 24 & 559 & 75.27 & 83.16 & 77.16 & 78.28 & 93.47 & 81.47 & 72.57 \\
+InfoXLM-Base & 12 & 277 & 73.64 & 81.67 & 76.89 & 78.89 & 93.85 & 80.99 & 71.15 \\
+XLM-R-Base & 12 & 277 & 72.14 & 81.28 & 75.19 & 73.29 & 92.46 & 78.87 & 70.79 \\
+\midrule
+\multicolumn{10}{l}{\textit{HelaBERT, mean and standard deviation of five runs}} \\
+\textbf{\hbBase} & 12 & 110 & 72.56 {\scriptsize$\pm$ 0.55} & 83.82 {\scriptsize$\pm$ 0.45} & 75.31 {\scriptsize$\pm$ 0.77} & 74.82 {\scriptsize$\pm$ 1.10} & 93.36 {\scriptsize$\pm$ 0.12} & 79.97 & 86.14 {\scriptsize$\pm$ 0.09} \\
+\textbf{\hbSmall} & 6 & 23 & 69.11 {\scriptsize$\pm$ 0.43} & 82.31 {\scriptsize$\pm$ 0.29} & 72.57 {\scriptsize$\pm$ 0.23} & 68.18 {\scriptsize$\pm$ 0.89} & 90.53 {\scriptsize$\pm$ 0.22} & 76.54 & 85.02 {\scriptsize$\pm$ 0.03} \\
+HelaBERT-Large$^\dagger$ & 12 & 110 & 67.55 {\scriptsize$\pm$ 0.32} & 81.94 {\scriptsize$\pm$ 0.76} & 60.71 {\scriptsize$\pm$ 0.90} & 63.08 {\scriptsize$\pm$ 0.97} & 92.05 {\scriptsize$\pm$ 0.11} & 73.07 & 85.36 {\scriptsize$\pm$ 0.16} \\
+HelaBERT-Small$^\dagger$ & 6 & 23 & 64.75 {\scriptsize$\pm$ 0.52} & 80.47 {\scriptsize$\pm$ 0.33} & 65.47 {\scriptsize$\pm$ 0.61} & 52.85 {\scriptsize$\pm$ 1.14} & 87.53 {\scriptsize$\pm$ 0.15} & 70.21 & 83.90 {\scriptsize$\pm$ 0.14} \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Results on the test parts of Sinhala-GLUE (\%) with the default head. Published scores are from \citet{ranasinghe-etal-2025-sinhala}, which gives one score per encoder and task. Params: millions of parameters of the encoder without a head. Mean: average of the five tasks SA to NER. $^\dagger$Inputs of SA, OLD, NHP, and STS without start and separator tokens (see text). $^\ddagger$Not comparable between published scores and ours (Appendix~\ref{sec:appendix-glue}).}
+\label{tab:glue-results}
+\end{table*}
+
+\paragraph{\hbBase.}
+The model reaches an average of 79.97 on the five comparable tasks. It is above XLM-R-Base,
+which has 2.5 times as many parameters, on every task (78.87 on average), although by only
+0.1 points on NHP. It stays 1.0 points below InfoXLM-Base and 1.5 points below XLM-R-Large,
+which is five times as large. On OLD it is within 0.2 points of the best published score.
+SinBERT-Large, the earlier Sinhala encoder with the same number of layers and the same
+width, is 9.1 points behind, with the largest gaps on STS (15.7), NER (12.3), and SA
+(10.9).
+
+The three large Sinhala encoders remain ahead by 3.6 to 4.1 points. The gap is largest on
+STS, SA, and NHP and small on NER and OLD. They have 24 layers and 3.3 times as many
+parameters, and each of them was trained for about 18 days on a data-center GPU
+\cite{ranasinghe-etal-2025-sinhala}; \hbBase took about 4.4 days on a consumer card
+(Section~\ref{subsec:hardware}). A larger model of our own is the obvious next step.
+
+\paragraph{\hbSmall.}
+With 23 million parameters, the model averages 76.54. This is 5.6 points more than
+SinBERT-Large, which is more than five times as large, and 2.3 points less than XLM-R-Base,
+which is twelve times as large. Against \hbBase it loses 3.4 points, most of them on STS
+(6.6) and fewest on OLD (1.5).
+
+\paragraph{The two generations.}
+The second generation is ahead of the first on all five tasks and at both sizes, by 6.3 and
+6.9 points on average. For four tasks this is not a comparison under equal conditions: the
+first generation was run without start and separator tokens, which HelaBERT-Large knows from
+its pre-training. On NER, where the code of the benchmark adds these tokens for every model,
+the gains are 3.0 points for the small and 1.3 points for the base model.
+
+\paragraph{How to read the differences.}
+The standard deviation over our five runs is between 0.1 and 1.1 points, and the published
+scores are single values. Differences of less than about one point should therefore not be
+read as an order of the encoders. On STS, the best checkpoint of all ten HelaBERT runs of the
+second generation lies in the last 9\% of the training steps: five epochs over 3{,}200 pairs
+are short for this task.
+
+% ----------------------------------------------------------------
+\subsection{The Effect of the Input Frame}
+\label{subsec:results-framing}
+
+Our first runs of the second generation on Sinhala-GLUE used a tokenizer that did not add
+\texttt{[CLS]} and \texttt{[SEP]}. The code of the benchmark relies on the tokenizer to do
+this, so the two texts of a pair reached the encoder as one sequence of word pieces without
+any border between them. Table~\ref{tab:framing} compares these runs with the corrected
+ones, which differ in nothing else.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{3}{c}{\textbf{\hbSmall}} & \multicolumn{3}{c}{\textbf{\hbBase}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+\textbf{Task} & without & with & $\Delta$ & without & with & $\Delta$ \\
+\midrule
+SA & 67.50 & 69.11 & $+1.60$$^{**}$ & 71.67 & 72.56 & $+0.89$ \\
+NHP & 63.38 & 72.57 & $+9.19$$^{**}$ & 73.04 & 75.31 & $+2.27$$^{**}$ \\
+STS & 53.29 & 68.18 & $+14.90$$^{**}$ & 71.25 & 74.82 & $+3.57$$^{*}$ \\
+OLD & 82.38 & 82.31 & $-0.07$ & 83.43 & 83.82 & $+0.39$ \\
+\midrule
+Mean & 66.64 & 73.04 & $+6.40$ & 74.85 & 76.63 & $+1.78$ \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Test scores on Sinhala-GLUE (\%) with and without \texttt{[CLS]} and \texttt{[SEP]} in the input, default head, five runs with the same development splits. Inputs of SA, NHP, and STS are pairs of texts, inputs of OLD single texts. $^{*}$, $^{**}$: $p<0.05$, $p<0.01$ in a paired $t$-test over the runs.}
+\label{tab:framing}
+\end{table}
+
+The frame makes no measurable difference for single texts (OLD). For pairs of texts it is
+worth up to 14.9 points: \hbSmall gains 1.6 points on SA, 9.2 on NHP, and 14.9 on STS, and
+\hbBase 0.9 (not significant), 2.3, and 3.6. Two things are missing without the frame: the
+token whose state the head reads, and the border between the two texts. The result for
+single texts suggests that the first matters little, because fine-tuning adapts the network
+to another position. What hurts is then the missing border, and the small model is less able
+to find it on its own. The mistake is easy to overlook. It raises no error, and the scores
+without the frame look plausible by themselves: \hbSmall would still be level with
+SinBERT-Large. We therefore recommend printing the encoded input of one example before any
+evaluation.
 
 % ================================================================
 \section{Dual Pooling Classification Head}
