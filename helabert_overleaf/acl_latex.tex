@@ -3376,12 +3376,20 @@ left to future work.
 \section{Conclusion}
 \label{sec:conclusion}
 
-We presented HelaBERT, a family of two BERT-based masked language
-models pre-trained from scratch on Sinhala text. HelaBERT-Large
-achieves state-of-the-art results among monolingual Sinhala models on
-all four evaluated classification tasks, surpassing XLM-R-large on
+We presented HelaBERT, a family of four BERT-based masked language
+models pre-trained from scratch on Sinhala text, in two generations of
+two sizes. In the first generation, HelaBERT-Large is ahead of the other
+monolingual Sinhala model, SinBERT, on
+all four classification tasks of \citet{dhananjaya-etal-2022-bertifying}, surpassing XLM-R-large on
 news category classification, news source classification and outperforming SinBERT-Large across the board. HelaBERT-Small provides a competitive lightweight
 alternative with substantially fewer parameters.
+
+The second generation keeps the architectures and renews the corpus, the tokenizer, the
+input format, and the training. It is ahead of the first on all four tasks and on the five
+comparable tasks of Sinhala-GLUE. There \hbBase reaches an average of 80.0, above XLM-R-Base
+with 40\% of its parameters, and \hbSmall reaches 76.5, 5.6 points more than SinBERT-Large,
+which is more than five times as large. The best published encoders, which have 24 layers,
+are 3.6 to 4.1 points ahead of \hbBase.
 
 We proposed and systematically evaluated a dual pooling classification
 head that pools the token sequence twice under a single shared
@@ -3393,12 +3401,26 @@ category classification for HelaBERT-Small (+3.1 points; +2.0 on
 average), while the standard \texttt{[CLS]}-linear head remains
 competitive on short-input and near-saturated tasks.
 
-Both models and the SentencePiece Unigram tokenizer are released
-publicly to support further research in Sinhala NLP. Future work
-includes extending evaluation to sequence labelling and question
-answering tasks, exploring continued pre-training with additional
-Sinhala data, and investigating the dual pooling mechanism in
-combination with larger model architectures.
+With the second generation these gains do not return, and we found out why: a classification
+head hardly leaves its random start at the usual learning rates, so that new views of a text
+are computed but hardly read. The solved dual pooling head removes this obstacle. It reads
+each text twice, compares the tokens of paired texts, and has its attention queries and its
+classifier computed in closed form, so that only the encoder is fine-tuned. Averaged over
+four tasks of Sinhala-GLUE it is significantly ahead of the standard head, the default head,
+and the first dual pooling head with five of six encoders. Its lead is largest on pairs of
+texts, with few labelled texts, and after little training: 9.9 points over the standard head
+with 250 labelled texts and 6.2 to 6.6 after one epoch. A part of it is due to the better
+start alone, but against a standard head that starts equally well the pooled views are still
+worth 1.3 to 8.5 points with five of the six encoders. On single texts with enough labelled
+data and training, the standard head remains competitive.
+
+Both models of the first generation and their SentencePiece Unigram tokenizer are released
+publicly to support further research in Sinhala NLP.
+% second generation: add a sentence on its release here
+Future work includes a larger model of the second generation: at 4.7 seconds per step, which
+we measured for 24 layers on the same card, 20 epochs would take about ten and a half days.
+It also includes evaluation on question answering, a form of the solved head for sequence
+labelling, and tests of the head on other languages and on larger encoders.
 
 % ================================================================
 \bibliography{custom}
