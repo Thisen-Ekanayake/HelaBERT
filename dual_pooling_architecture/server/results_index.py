@@ -116,7 +116,8 @@ OTHER = [
         ("tokenizer_stats.py, tokenizers.json", "the two tokenizers: tokens per word, unknown tokens"), ("glue_stats.py, glue_stats.json", "rows, words and tokens of the six tasks"),
         ("eval_overlap.py, eval_overlap.json", "which test texts stand in the pre-training corpus"), ("old_seen.py, old_seen.json, old_seen_mask.npz", "OLD: scores on test tweets that stand in the corpus and on new ones"),
         ("per_class.py, per_class.json", "F1, precision and recall per class of every run with an own start"), ("check_proofs.py, check_proofs.json", "simulations for the appendix with the derivations"),
-        ("check_solved_head.py", "compares every number of Section 8 with the checked paper section"), ("additions.py, additions_lines.py", "write `helabert_overleaf/ADDITIONS.md` (what each commit added, with line numbers)")]),
+        ("check_solved_head.py", "compares every number of Section 8 with the checked paper section"), ("additions.py, additions_lines.py", "write `helabert_overleaf/ADDITIONS.md` (what each commit added, with line numbers)"),
+        ("tools/*, tools/steps/*", "build, look at and commit the paper (`commit.sh`); one script per addition (01 to 28 = commits 2 to 29 of ADDITIONS.md)")]),
 ]
 TOOLS = [("overview.py", "the table of section 0 of the document (every setting in one table)"), ("check_draft.py", "every number of the paper section against the raw records"), ("folders.sh", "score folders S, S2, S3 from the own-start runs, for the scripts below"),
          ("rep_table.py, both_table.py, base_mean.py, base_sts.py, pairs.py, raw_p.py", "tables with own starts (document 6.1, 6.3)"), ("enc_rows.py, enc_table.py, encoder_table.py", "other encoders (6.6)"), ("few_table.py", "few rows (6.4)"),
@@ -124,7 +125,8 @@ TOOLS = [("overview.py", "the table of section 0 of the document (every setting 
          ("eval_*.py", "one per plan section: the planned analysis, written before the runs"), ("fell_back.py", "runs that learn and then fall back to one class (plan 8.52)"), ("broken_by_score.py, base40_more.py, stuck.py, when.py, family.py, hidden_collapse.py", "broken runs on STS (6.8); `base40_more.py` also what the forty new runs on base say beside the planned analysis (6.3)"),
          ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, eval_base20c.py, own_starts.py, eval_base40.py, eval_encoders.py, eval_settings.py, eval_edge.py", "the new runs on base, on the other encoders, with the settings of the benchmark's authors and at larger learning rates (plan 8.39, 8.42, 8.47, 8.40, 8.45, 8.51)"),
          ("abl_ci.py, base_means.py, d11.py, intercept_report.py, progress.py, report_*.py, start_report.py", "short reports used during the work"), ("run_doc_example.py, same_as_old.py, fast/*", "checks of the code"),
-         ("backup.sh, srv, srvbg, srsync, waitmore, wlog, after_lane.sh, known_hosts", "work with the server")]
+         ("backup.sh, srv, srvbg, srsync, waitmore, wlog, after_lane.sh, known_hosts", "work with the server"),
+         ("closing/*/*", "copies of the scripts prepared for the evaluation of info-XLM-Large (`S` in them is the working folder)")]
 SKIP = ("index.md",)
 problems, used = [], set()
 
