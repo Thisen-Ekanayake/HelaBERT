@@ -2017,6 +2017,222 @@ articles instead of rows when the head is solved, with an intercept for each art
 ten development splits by article and both encoders it gains 0.5 points ($p = 0.07$), less
 certain than we had asked for. None was adopted.
 
+% ----------------------------------------------------------------
+\subsection{Experimental Setup}
+\label{subsec:dp-experiments}
+
+\paragraph{Tasks.}
+The head classifies whole inputs, so we use the four sentence-level tasks of Sinhala-GLUE
+\cite{ranasinghe-etal-2025-sinhala}. In SA and NHP an input is a pair of texts, a comment or
+a headline and an article; STS scores a pair of sentences, and OLD labels a single text
+(Table~\ref{tab:glue-data}). STS is scored with Spearman's $\rho$, the others with
+macro-F$_1$. We also return to the four tasks of our first experiments
+(Table~\ref{tab:datasets}). All of them have a single text as input, so we call them the
+four single-text tasks here.
+
+\paragraph{Protocol.}
+All heads are trained in the benchmark's own harness with its settings: AdamW with a peak
+learning rate of $2\cdot10^{-5}$, batches of 32, five epochs, and the checkpoint with the
+best score on a random fifth of the training rows. We report means over runs with different
+development splits, in the harness ten for the standard head, the default head and the dual
+pooling head and five for the other heads; two heads are always compared on the runs they
+share. Runs that never leave the level of a constant prediction are repeated with another
+seed, by the same rule for every head. Differences are tested with a paired $t$-test over
+the runs and a paired bootstrap over the test rows, with Holm's correction over all rows of
+a table. In Table~\ref{tab:dp-seeds} the runs on the two HelaBERT encoders use different
+splits, so averages over both are tested with Welch's $t$-test there. The design of the head
+was chosen on development splits only and fixed before its first test score was computed.
+The settings are those that the benchmark's paper describes. The models that its authors
+released for SA and STS were trained with others; Table~\ref{tab:dp-settings} repeats the
+main comparison with those.
+
+\paragraph{Random starts and our own trainer.}
+The harness fixes the random seed, so all runs of a trained head share one random start, and
+no test over the runs can tell a good head from a lucky start. We therefore repeat the main
+comparison with a new random start in every run, ten runs with \hbSmall and twenty with
+\hbBase. This repetition, the comparisons at other learning rates and training lengths, with
+few training rows and with other encoders, the four single-text tasks, and the ablations on
+\hbBase use our own trainer. It follows the same protocol; on the twelve combinations of
+head and task that we trained in both, the mean scores differ by $-0.03$ points on average
+and by $0.7$ at most. A difference is always taken between runs of the same trainer.
+
+\paragraph{Failed runs.}
+In our own trainer a run counts as failed, by one rule for all heads, if its best
+development score stays below the bar of the benchmark's harness (a Spearman correlation of
+0.4 on STS, elsewhere one point above the best constant prediction) or, on STS, if its last
+development score is below 0.2, so that it broke down on the way. With \hbSmall and all
+training rows no run failed. With \hbBase and the other encoders we repeat a failed run on
+the same split with another random start, up to three times or, in the comparisons that we
+planned last, up to nine times, and report how many first attempts failed. The older runs on
+\hbBase (the heads with a faster learning rate and the finer ablations) were not repeated;
+there, failed runs are left out.
+
+\paragraph{Baselines.}
+The standard head is a linear layer on $\mathbf{c}$. The default head of the Transformers
+library adds a randomly initialised dense layer with $\tanh$. We use the library's version
+for BERT with every encoder; its version for RoBERTa models has one more dropout layer in
+front of the dense layer. Since Section~\ref{subsec:dp-diagnosis} suggests that a head could
+simply learn too slowly, we also train both with 50 times the learning rate for the head's
+own parameters ($10^{-3}$), and since it also shows that the start matters, we train the
+standard head from the best constant prediction (Section~\ref{subsec:dp-start}), with a
+standardised $\mathbf{c}$ as in our head. We also compare with a \texttt{[CLS]} head with
+one hidden layer, with the first dual pooling head (Section~\ref{sec:coattn}; 593 thousand
+parameters with \hbSmall), and with an intermediate version, which is smaller and reads a
+mean and an attention view of the whole text with a trained classifier.
+
+% ----------------------------------------------------------------
+\subsection{Results on Sinhala-GLUE}
+\label{subsec:dp-results}
+
+The results come in five parts: the comparison of all heads on Sinhala-GLUE in this section,
+the amount of training that each head needs (Section~\ref{subsec:dp-training}), the source
+of the gain (Section~\ref{subsec:dp-ablation}), other encoders
+(Section~\ref{subsec:dp-encoders}), and stability and cost
+(Section~\ref{subsec:dp-stability}).
+
+\begin{table}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Task & Std. & Def. & Ours & $\Delta$ Std. & $\Delta$ Def. \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{\hbSmall}} \\
+SA & 68.53 & 69.22 & \textbf{69.97} & ${+}1.44$ & ${+}0.75$ \\
+OLD & 83.06 & 82.39 & \textbf{83.13} & ${+}0.06$ & ${+}0.74$ \\
+NHP & 71.74 & 72.35 & \textbf{73.09} & ${+}1.35$ & ${+}0.74$ \\
+STS & 62.60 & 67.74 & \textbf{75.11} & ${+}12.51^{*}$ & ${+}7.37^{*}$ \\
+mean & 71.49 & 72.92 & \textbf{75.32} & ${+}3.84^{*}$ & ${+}2.40^{*}$ \\
+\midrule
+\multicolumn{6}{@{}l}{\emph{\hbBase}} \\
+SA & 72.41 & 72.96 & \textbf{73.13} & ${+}0.72$ & ${+}0.17$ \\
+OLD & 84.04 & 83.91 & \textbf{84.35} & ${+}0.31$ & ${+}0.44$ \\
+NHP & 74.87 & 74.99 & \textbf{75.07} & ${+}0.20$ & ${+}0.08$ \\
+STS & 71.17 & 74.37 & \textbf{78.37} & ${+}7.19^{*}$ & ${+}4.00^{*}$ \\
+mean & 75.62 & 76.56 & \textbf{77.73} & ${+}2.11^{*}$ & ${+}1.17^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{Test scores on Sinhala-GLUE ($\times 100$; macro-F$_1$, for STS Spearman's $\rho$),
+and the difference between our head and the standard and default heads. $^{*}$: $p < 0.05$
+both over runs and over test rows, for single tasks after Holm's correction.}
+\label{tab:dp-main}
+\end{table}
+
+\paragraph{The main comparison.}
+Table~\ref{tab:dp-main} gives the main comparison, with ten runs per head. Our head is ahead
+of the standard head and of the default head on all eight combinations of encoder and task.
+Averaged over the eight, the lead is 3.0 points over the standard head and 1.8 points over
+the default head. Most of it comes from STS, where the standard head has only 500 steps to
+teach \hbSmall how to compare two sentences and reaches 62.6; with token relations and a
+solved head the same encoder reaches 75.1, as much as the default head gets out of \hbBase
+(74.4), which has almost five times as many parameters. Without STS the lead shrinks to 0.7
+and 0.5 points but remains significant over the two encoders; on \hbBase alone it is not
+($+0.4$ and $+0.2$). Of the single tasks only STS is significant after correction, on both
+encoders, so our claim concerns the average over tasks. OLD, a single-text task with 6{,}000
+texts to train on, is a tie on \hbSmall, and so is NHP on \hbBase.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{\hbSmall} & \multicolumn{5}{c}{\hbBase} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+ & SA & OLD & NHP & STS & mean & SA & OLD & NHP & STS & mean \\
+\midrule
+Standard & ${+}1.59$ & ${+}0.28$ & ${+}1.79$ & ${+}12.73^{*}$ & ${+}4.10^{*}$ & ${+}0.82$ & ${+}0.39$ & ${+}0.45$ & ${+}6.02$ & ${+}1.92^{*}$ \\
+Standard, best constant & ${+}1.23$ & ${+}0.44$ & ${+}1.92^{*}$ & ${+}6.73^{*}$ & ${+}2.58^{*}$ & ${-}0.82$ & ${+}0.52$ & ${+}0.37$ & ${+}5.44$ & ${+}1.38$ \\
+Standard, faster head & ${+}1.79$ & ${+}0.15$ & ${+}2.00$ & ${+}10.24^{*}$ & ${+}3.55^{*}$ & ${-}0.30$ & ${+}0.45$ & ${+}0.27$ & ${+}5.77^{*}$ & ${+}1.55^{*}$ \\
+Default & ${+}0.72$ & ${+}1.02$ & ${+}0.82$ & ${+}7.37^{*}$ & ${+}2.48^{*}$ & ${+}0.05$ & ${+}0.63$ & ${-}0.17$ & ${+}1.87$ & ${+}0.59$ \\
+Default, faster head & ${+}1.67$ & ${+}0.78$ & ${+}1.17$ & ${+}7.42^{*}$ & ${+}2.76^{*}$ & ${-}0.41$ & ${+}0.25$ & ${+}0.65$ & ${+}4.72^{*}$ & ${+}1.30^{*}$ \\
+\texttt{[CLS]} + hidden layer & ${+}0.96$ & ${+}0.28$ & ${+}1.26$ & ${+}8.41^{*}$ & ${+}2.73^{*}$ & ${+}0.48$ & ${+}0.35$ & ${+}0.72$ & ${+}0.94$ & ${+}0.62$ \\
+Intermediate dual & ${+}0.90$ & ${+}0.38$ & ${+}0.97$ & ${+}12.53^{*}$ & ${+}3.69^{*}$ & ${-}0.05$ & ${+}0.46$ & ${+}1.14$ & ${+}7.15$ & ${+}2.18^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{Our head against each of the other heads on Sinhala-GLUE: difference of the test
+scores over the five runs that all heads share ($^{*}$ as in Table~\ref{tab:dp-main}).
+\emph{Faster head}: the head is trained with 50 times the learning rate. \emph{Intermediate
+dual}: two views of the whole text and a trained classifier. On \hbBase, \emph{best
+constant} comes from the twenty runs of Table~\ref{tab:dp-seeds}; the two faster heads come
+from five earlier runs, each with its own random start, without the STS runs that broke
+down.}
+\label{tab:dp-heads}
+\end{table*}
+
+\paragraph{Other heads.}
+Table~\ref{tab:dp-heads} sets our head against seven others. On \hbSmall it is ahead of
+every one of them on every task, by 2.5 to 4.1 points on average, and all seven averages are
+significant. The strongest of the seven are the default head and the standard head that
+starts at the best constant prediction ($+2.5$ and $+2.6$ for ours). Neither a faster head
+nor a hidden layer nor a trained classifier on two views of the whole text replaces a good
+start and views of each text on its own. On \hbBase the averages are smaller; those over the
+standard head and over the intermediate dual pooling head are significant ($+1.9$ and $+2.2$
+in these five runs), those over the default head and the \texttt{[CLS]} head with a hidden
+layer are not ($+0.6$ each). With 50 times the learning rate for the head, the standard and
+the default head of \hbBase are 1.5 and 1.3 points behind ours on average, both significant,
+but level with it without STS ($+0.1$ and $+0.2$).
+
+\begin{table*}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{\hbSmall} & \multicolumn{5}{c}{\hbBase} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+ & SA & OLD & NHP & STS & mean & SA & OLD & NHP & STS & mean \\
+\midrule
+Standard & ${+}0.78$ & ${+}0.75$ & ${+}1.18$ & ${+}11.80^{*}$ & ${+}3.63^{*}$ & ${-}0.04$ & ${+}0.39$ & ${+}0.41$ & ${+}8.78^{*}$ & ${+}2.38^{*}$ \\
+Default & ${+}0.37$ & ${+}0.72$ & ${+}1.11$ & ${+}8.41^{*}$ & ${+}2.65^{*}$ & ${-}0.28$ & ${+}0.34$ & ${+}0.09$ & ${+}5.12^{*}$ & ${+}1.32^{*}$ \\
+First dual & ${+}1.10$ & ${+}0.67$ & ${+}1.99^{*}$ & ${+}7.07^{*}$ & ${+}2.71^{*}$ & ${+}0.16$ & ${+}0.22$ & ${+}0.66$ & ${+}2.41^{*}$ & ${+}0.86^{*}$ \\
+Standard, best const. & ${+}0.46$ & ${+}1.04^{*}$ & ${+}0.74$ & ${+}6.87^{*}$ & ${+}2.28^{*}$ & ${-}0.82$ & ${+}0.52$ & ${+}0.37$ & ${+}5.44$ & ${+}1.38$ \\
+Intermediate, best const. & -- & -- & -- & -- & -- & ${-}0.50$ & ${+}0.24$ & ${+}0.27$ & ${+}1.07$ & ${+}0.27$ \\
+Ours, best const. & ${-}0.39$ & ${+}0.68$ & ${-}0.65$ & ${-}0.55$ & ${-}0.23$ & ${-}1.09^{*}$ & ${+}0.73$ & ${-}0.52$ & ${-}1.02$ & ${-}0.48$ \\
+\bottomrule
+\end{tabular}
+\caption{The comparison again with a new random start in every run, in our own trainer: our
+head minus each of the others (ten runs with \hbSmall, twenty with \hbBase; $^{*}$ as in
+Table~\ref{tab:dp-main}). \emph{Best const.}: the last layer starts with weights at zero and
+the intercept at the best constant prediction, and is trained; \emph{intermediate}: the
+intermediate dual pooling head. A run that broke down or never got off the ground is
+replaced by a repeat on the same split with another random start (see text).}
+\label{tab:dp-seeds}
+\end{table*}
+
+\paragraph{A new random start in every run.}
+The benchmark fixes the seed, so all runs of a trained head share one random start, and a
+lucky or unlucky draw enters every one of them. We ran the comparison again with a different
+start in every run and added the first head (Table~\ref{tab:dp-seeds}). On \hbSmall our head
+stays ahead of the standard head by 3.6 points (95\% interval 3.3 to 3.9), of the default
+head by 2.7 and of the first head by 2.7, and without STS by 0.9, 0.7 and 1.3; all six
+averages are significant. Single tasks do move: on OLD the standard head had drawn a lucky
+start, and the tie of Table~\ref{tab:dp-main} becomes a lead of 0.8 points. Part of the lead
+is the start and not the pooling. A standard head whose last layer starts at the best
+constant prediction is 1.4 points better than the usual one, nearly all of it on STS. Our
+head is 2.3 points ahead of that one as well, and 0.7 without STS (both significant).
+
+On \hbBase we made twenty new runs, on splits that no head had seen before; they replace
+five earlier ones. Fine-tuning this encoder on STS often breaks down
+(Section~\ref{subsec:dp-stability}): in the first attempt of 6 of the 20 runs with the
+standard head, of 4 with the default head and of 6 with the first head, and of none with
+ours. Such a run is repeated on the same split with another random start, as the benchmark
+does with runs that learn nothing, so Table~\ref{tab:dp-seeds} compares the heads when they
+work. Our head is then 2.4 points ahead of the standard head (95\% interval 1.9 to 2.8), 1.3
+ahead of the default head and 0.9 ahead of the first head, all three significant; with the
+first attempts as they were it would be 5.9, 3.8 and 5.2. This lead is the lead on STS
+($+8.8$, $+5.1$ and $+2.4$). On the other three tasks the heads of this encoder are level:
+without STS our head is 0.25, 0.05 and 0.35 points ahead, none of it significant in both
+tests.
+
+Over both encoders the main result stands: with new starts our head is ahead of the standard
+head by 3.0 points, of the default head by 2.0 and of the first head by 1.8 (all
+significant). Without STS it is 0.6 points ahead of the standard head and 0.8 ahead of the
+first head, both significant. The 0.4 points over the default head are not: $p < 0.001$ over
+the runs, but $0.06$ over the test rows. All averages over both encoders in this paragraph
+that we call significant stay so when test rows that share a text are drawn together.
+
 % ================================================================
 \section{Discussion}
 \label{sec:discussion}
