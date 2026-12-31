@@ -1,0 +1,132 @@
+% ============================================================
+%  coattn_tikz.tex  —  Co-Attention head diagram for HelaBERT
+%
+%  Compile:  pdflatex coattn_tikz.tex
+%
+%  To embed in paper:
+%    1. Add to preamble:
+%         \usepackage{tikz}
+%         \usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+%    2. Copy the figure* block below into Section 6.1
+% ============================================================
+\documentclass[tikz,border=12pt]{standalone}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+
+\begin{document}
+\begin{tikzpicture}[
+  % ── node styles ──────────────────────────────────────────
+  base/.style={
+    rectangle, rounded corners=3pt,
+    minimum width=3.6cm, minimum height=0.65cm,
+    font=\small, align=center, inner sep=5pt,
+    draw=black!70, thick},
+  encoder/.style ={base, fill=gray!12},
+  split/.style   ={base, fill=teal!14,   minimum width=3.0cm},
+  affinity/.style={base, fill=violet!12, minimum width=7.8cm},
+  dir1/.style    ={base, fill=blue!10,   minimum width=3.6cm},
+  dir2/.style    ={base, fill=orange!12, minimum width=3.6cm},
+  combine/.style ={base, fill=violet!12, minimum width=7.8cm},
+  mlp/.style     ={base, fill=purple!10, minimum width=7.8cm},
+  output/.style  ={base, fill=yellow!15, minimum width=4.2cm,
+                   rounded corners=8pt},
+  % ── arrow ────────────────────────────────────────────────
+  arr/.style={-{Stealth[length=4pt,width=3pt]}, thick, black!65},
+  darr/.style={-{Stealth[length=4pt,width=3pt]}, thick,
+               black!40, densely dashed},
+  lbl/.style={font=\scriptsize\itshape, fill=white, inner sep=1pt},
+]
+
+% ── 1. Encoder ───────────────────────────────────────────────────────
+\node[encoder] (enc) {HelaBERT Encoder};
+
+% ── 2. Split row ─────────────────────────────────────────────────────
+\node[split, below left=0.9cm and 1.4cm of enc]  (cls)
+    {\texttt{[CLS]} vector\\[1pt]\scriptsize$\mathbf{c}\in\mathbb{R}^{H}$};
+\node[split, below=0.9cm of enc] (tok)
+    {Token sequence\\[1pt]\scriptsize$\mathbf{T}\in\mathbb{R}^{T\times H}$};
+\node[split, below right=0.9cm and 1.4cm of enc] (msk)
+    {Padding mask\\[1pt]\scriptsize$\mathbf{m}\in\{0,1\}^{T}$};
+
+% encoder → split
+\draw[arr] (enc.south) -- ++(0,-0.25) -| (cls.north);
+\draw[arr] (enc.south) -- (tok.north);
+\draw[arr] (enc.south) -- ++(0,-0.25) -| (msk.north);
+\node[lbl] at ($(enc.south)!0.45!(cls.north)+(0.18,0)$) {$[:,0,:]$};
+\node[lbl] at ($(enc.south)!0.45!(tok.north)+(0.22,0)$) {$[:,1{:},:]$};
+\node[lbl] at ($(enc.south)!0.45!(msk.north)+(-0.2,0)$)
+    {\texttt{attn}$[:,1{:}]$};
+
+% ── 3. Shared affinity ───────────────────────────────────────────────
+\node[affinity, below=1.0cm of tok] (aff)
+    {Shared affinity\\[2pt]
+     \scriptsize$a_i = \dfrac{1}{\sqrt{H}}\,
+       \mathbf{v}^{\!\top}\tanh\!\bigl(\mathbf{W}_c\mathbf{c}
+       +\mathbf{W}_t\mathbf{h}_i\bigr)$};
+
+\draw[arr] (cls.south) |- ([yshift=3pt]aff.west);
+\draw[arr] (tok.south) -- (aff.north);
+
+% ── 4. Dir 1 / Dir 2 ─────────────────────────────────────────────────
+\node[dir1, below left=1.0cm and 2.0cm of aff] (d1)
+    {\textbf{Dir 1:} \texttt{[CLS]} attends over tokens\\[2pt]
+     \scriptsize$\boldsymbol{\alpha}=\mathrm{softmax}(\mathbf{a}\odot\mathbf{m})$\\[-1pt]
+     \scriptsize$\tilde{\mathbf{c}}=\boldsymbol{\alpha}\,\mathbf{T}$};
+\node[dir2, below right=1.0cm and 2.0cm of aff] (d2)
+    {\textbf{Dir 2:} tokens attend to \texttt{[CLS]}\\[2pt]
+     \scriptsize$\boldsymbol{\beta}=\sigma(\mathbf{a})\odot\mathbf{m}$\\[-1pt]
+     \scriptsize$\tilde{\mathbf{T}}=(\boldsymbol{\beta}/{\textstyle\sum}\beta_j)\,\mathbf{T}$};
+
+% affinity → directions
+\draw[arr] (aff.south) -- ++(0,-0.25) -| (d1.north);
+\draw[arr] (aff.south) -- ++(0,-0.25) -| (d2.north);
+
+% mask → directions (dashed)
+\draw[darr] (msk.east) -- ++(0.5,0)
+    |- ([yshift=4pt]d2.east)
+    node[lbl, pos=0.3, right=2pt] {$\mathbf{m}$};
+\draw[darr] (msk.east) -- ++(0.5,0)
+    |- ([yshift=4pt]d1.east)
+    node[lbl, pos=0.5, right=2pt] {$\mathbf{m}$};
+
+% ── 5. LN + Concat ───────────────────────────────────────────────────
+\node[combine, below=3.2cm of aff] (lncat)
+    {LayerNorm $+$ Concat\\[2pt]
+     \scriptsize$\mathbf{f}=\bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
+       \mathrm{LN}(\tilde{\mathbf{T}})\bigr]\in\mathbb{R}^{2H}$};
+
+\draw[arr] (d1.south) |- ([yshift=-3pt]lncat.west);
+\draw[arr] (d2.south) |- ([yshift=-3pt]lncat.east);
+
+% ── 6. MLP ───────────────────────────────────────────────────────────
+\node[mlp, below=0.8cm of lncat] (mlp)
+    {MLP Classifier\\[2pt]
+     \scriptsize Dropout $\to$ Linear$(2H\!\to\!H)$
+       $\to$ GELU $\to$ Dropout $\to$ Linear$(H\!\to\!C)$};
+
+\draw[arr] (lncat.south) -- (mlp.north);
+
+% ── 7. Output ────────────────────────────────────────────────────────
+\node[output, below=0.8cm of mlp] (out)
+    {$\hat{y}\in\mathbb{R}^{C}$\quad(logits)};
+
+\draw[arr] (mlp.south) -- (out.north);
+
+% ── Background panels ────────────────────────────────────────────────
+\begin{scope}[on background layer]
+  \node[draw=teal!50, dashed, rounded corners=5pt, fill=teal!4,
+        fit=(cls)(tok)(msk), inner sep=6pt,
+        label={[font=\scriptsize\color{teal!70!black}]above:encoder output split}
+       ] {};
+  \node[draw=violet!40, dashed, rounded corners=5pt, fill=violet!3,
+        fit=(aff), inner sep=6pt] {};
+  \node[draw=blue!35, dashed, rounded corners=5pt, fill=blue!3,
+        fit=(d1), inner sep=6pt,
+        label={[font=\scriptsize\color{blue!60!black}]below:}
+       ] {};
+  \node[draw=orange!45, dashed, rounded corners=5pt, fill=orange!3,
+        fit=(d2), inner sep=6pt] {};
+\end{scope}
+
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,1638 @@
+\documentclass[11pt]{article}
+
+\usepackage{acl}
+
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{xurl}
+\usepackage{tabularx}
+\usepackage{etoolbox}
+\apptocmd{\thebibliography}{\sloppy}{}{}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{multirow}
+\usepackage{inconsolata}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+\usepackage{graphicx}
+\usepackage{comment}
+
+\title{HelaBERT: Enhancing Sinhala Language Understanding with Dual Pooling Classification Head}
+
+\author{Thisen Ekanayake \quad Nisansa de Silva \\
+  Department of Computer Science \& Engineering \\
+  University of Moratuwa \\
+  \texttt{\{thisene.23,NisansaDdS\}@cse.mrt.ac.lk}}
+
+\begin{document}
+\raggedbottom
+\setlength{\emergencystretch}{3em}
+\maketitle
+
+% ================================================================
+\begin{abstract}
+We present HelaBERT, a family of two BERT-based masked language models
+pre-trained from scratch on approximately 1 billion tokens of Sinhala
+text sourced from MADLAD-400, CulturaX, and a custom corpus comprising
+news articles, Sinhala Wikipedia, and web crawl data.
+HelaBERT-Small ($\sim$23.3M parameters, 6 layers) and HelaBERT-Large
+($\sim$110M parameters, 12 layers) both use a SentencePiece Unigram
+tokenizer (vocabulary size 32,000) tailored to Sinhala's agglutinative
+morphology and complex script.
+We evaluate both models on four downstream Sinhala text
+classification tasks: news category classification, news source
+classification, sentiment analysis, and writing style classification,
+using 5 independent seed runs with stratified 80/20 train/test splits.
+We additionally propose a dual pooling classification head and evaluate it
+systematically across all four tasks, finding consistent improvements on
+sentiment analysis and a moderate gain on news category classification
+for HelaBERT-Small, while the standard \texttt{[CLS]}-linear
+head remains competitive on news source classification, a headline-level
+task with short average input length.
+We release both models to support further research in Sinhala NLP.
+\end{abstract}
+
+% ================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Sinhala is an Indo-Aryan language spoken by approximately 17 million
+people in Sri Lanka, characterized by a complex abugida script and rich
+agglutinative morphology. Despite its regional importance, Sinhala
+remains severely under-resourced in NLP: pre-trained language models,
+annotated corpora, and benchmarks are scarce. While multilingual models
+such as mBERT \cite{devlin-etal-2019-bert} and XLM-R
+\cite{conneau-etal-2020-unsupervised} provide some coverage, they
+allocate limited capacity to low-resource languages, and dedicated
+monolingual models consistently outperform them on downstream tasks
+\cite{martin-etal-2020-camembert,delobelle-etal-2020-robbert}.
+
+Although Sinhala has received increasing attention in recent years, the available resources remain limited compared with those for high-resource languages. Existing Sinhala-specific efforts have primarily focused on developing individual datasets, task-specific systems, or pretrained models under relatively constrained data and computational settings. In particular, there is still limited evidence on the extent to which large-scale Sinhala-specific pre-training can improve performance across diverse downstream tasks when models are evaluated under a consistent experimental protocol. This gap is important because the benefits of language-specific pre-training may depend not only on the amount of available text, but also on how the language's morphology and script are represented during tokenization and pre-training. A systematic evaluation is therefore needed to determine whether scaling Sinhala-specific pre-training provides consistent advantages over multilingual alternatives and existing Sinhala language models.
+
+Beyond the choice of pre-trained language model, the design of the downstream classification architecture can also influence performance, particularly for low-resource languages where task-specific supervision is limited. The conventional approach of applying a linear classifier to the final \texttt{[CLS]} representation compresses the information encoded across the input sequence into a single vector. While this representation is often effective, it may not fully exploit token-level information that is particularly relevant for tasks involving sentiment classification, writing style, and news source/category classification. We therefore investigate a dual pooling classification head that explicitly models the interaction between the \texttt{[CLS]} representation and the sequence of token representations. Rather than assuming that this richer architecture is universally beneficial, we evaluate it across four tasks to examine both its gains and its limitations.
+
+To address these gaps, we introduce \textbf{HelaBERT}, a family of two BERT-based masked
+language models pre-trained from scratch on $\sim$1 billion tokens of
+Sinhala text, using a SentencePiece Unigram tokenizer designed for
+Sinhala's agglutinative morphology and complex script. We fine-tune
+both models on four Sinhala text classification tasks --- news
+category, news source, sentiment, and writing style --- and compare
+against existing multilingual and monolingual baselines under a
+common evaluation protocol. Beyond the standard \texttt{[CLS]}-linear
+classification head, we propose a \textbf{dual pooling} head that
+pools the token sequence twice under a single
+\texttt{[CLS]}-conditioned attention map, and we analyze
+systematically when this richer aggregation helps and when it does
+not. Our main contributions are:
+\begin{enumerate}
+  \item Two BERT-based models: \raisebox{-2.2pt}{\includegraphics[scale=0.09]{images/huggingface.png}} \href{https://huggingface.co/ThisenEkanayake/HelaBERT}{\texttt{HelaBERT-Small}} and \raisebox{-2.2pt}{\includegraphics[scale=0.09]{images/huggingface.png}} \href{https://huggingface.co/ThisenEkanayake/HelaBERT\_Large}{\texttt{HelaBERT\_Large}}, with a SentencePiece Unigram tokenizer tailored to Sinhala
+        morphology;
+  \item A fine-tuning evaluation on four Sinhala classification
+        benchmarks using 5 independent seed runs following the
+        methodology of \citet{dhananjaya-etal-2022-bertifying}, enabling
+        direct comparison with SinBERT (\citet{dhananjaya-etal-2022-bertifying}) and other baselines; and
+  \item A dual pooling classification head evaluated across all four
+        tasks, yielding consistent gains on sentiment analysis
+        ($+$3.9--5.6 macro-F$_1$ points in the best run; $+$2.3--4.8
+        on average over five seeds) and a moderate improvement on
+        news category classification for HelaBERT-Small ($+$3.1 points;
+        $+$2.0 on average),
+        while demonstrating that the standard head remains competitive
+        on very short-input tasks such as news source classification.
+\end{enumerate}
+
+Section~\ref{sec:related} situates HelaBERT relative to prior
+multilingual and Sinhala-specific models; Sections~\ref{sec:pretraining}--\ref{sec:finetuning}
+describe pre-training and fine-tuning; Section~\ref{sec:results}
+compares HelaBERT against baselines; Section~\ref{sec:coattn}
+introduces and analyzes the dual pooling head; and
+Section~\ref{sec:discussion} discusses broader implications and
+limitations.
+
+% ================================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Multilingual and Monolingual Pre-trained Language Models}
+
+BERT \cite{devlin-etal-2019-bert} established masked language modelling
+as the dominant NLP pre-training paradigm. Multilingual extensions such
+as mBERT and XLM-R \cite{conneau-etal-2020-unsupervised} provide broad
+language coverage but allocate limited capacity to low-resource
+languages; dedicated monolingual models consistently outperform them
+\cite{dhananjaya-etal-2022-bertifying,martin-etal-2020-camembert}.
+Language-specific models for French (CamemBERT;
+\citealt{martin-etal-2020-camembert}), Arabic (AraBERT;
+\citealt{antoun-etal-2020-arabert}), Vietnamese (PhoBERT;
+\citealt{nguyen-tuan-nguyen-2020-phobert}), and Indic languages
+(IndicBERT; \citealt{kakwani-etal-2020-indicnlpsuite}) confirm this
+pattern across diverse, morphologically rich settings. HelaBERT follows
+this line of work for Sinhala.
+
+\subsection{Pre-trained Language Models for Sinhala}
+
+\paragraph{SinBERT.}
+\citet{dhananjaya-etal-2022-bertifying} pre-trained two RoBERTa-based
+\cite{liu2019roberta} monolingual models --- SinBERT-Small and
+SinBERT-Large --- and evaluated them on four classification benchmarks,
+introducing the evaluation datasets and protocol reused in this work.
+HelaBERT competes directly on the same tasks using the same evaluation
+methodology, while contrasting in backbone (BERT vs.\ RoBERTa) and
+tokenizer (SentencePiece Unigram vs.\ BPE).
+
+\paragraph{SinLlama.}
+\citet{aravinda2025sinllama} introduced the first decoder-based
+Sinhala LLM via continual pre-training of Llama-3-8B
+\cite{grattafiori2024llama}. HelaBERT and SinLlama are
+complementary: a lightweight encoder for classification and sequence
+labelling versus a generative model for instruction-following.
+
+\subsection{Sinhala News Category Classification}
+
+Prior work on topical categorization of Sinhala news includes an
+early Na\"ive Bayes and SVM system and an LDA-based approach that
+builds Sinhala news topic hierarchies for categorization
+\citep{desilva2026surveypubliclyavailablesinhala}. The benchmark we
+use, however, is the news category dataset introduced by
+\citet{dhananjaya-etal-2022-bertifying}, which we adopt for direct
+comparability with SinBERT.
+
+\subsection{Sinhala News Source Classification}
+
+News source identification for Sinhala has mostly been studied
+alongside the related task of misinformation detection, including an
+ontology-based approach to fake news detection and a credibility-tagged
+Sinhala news dataset \citep{desilva2026surveypubliclyavailablesinhala}.
+We evaluate on the news source dataset released by
+\citet{dhananjaya-etal-2022-bertifying}, a headline-level task with
+short average input length.
+
+\subsection{Sinhala Writing Style Classification}
+
+Writing style classification for Sinhala has been explored
+directly, including a character-level model for identifying student
+authors and a dedicated writing-style identification dataset covering
+Romanized Sinhala text \citep{desilva2026surveypubliclyavailablesinhala}.
+We use the writing style classification dataset of
+\citet{dhananjaya-etal-2022-bertifying}, on which prior BERT-based
+models already report near-ceiling performance.
+
+\subsection{Sinhala Sentiment Analysis}
+
+Pre-transformer work established strong baselines using Word2Vec and
+fastText embeddings \cite{senevirathne2020sentiment} and
+hierarchical attention and capsule networks
+\cite{10.1145/3445035}.
+HelaBERT extends this line
+of work with a dual pooling classification head that operates over the intra-sequence
+interaction between the \texttt{[CLS]} token and the remaining token
+representations.
+
+% ================================================================
+\section{HelaBERT Pre-training}
+\label{sec:pretraining}
+
+We pre-train two models --- HelaBERT-Small and HelaBERT-Large --- sharing
+the same corpus, tokenizer, and MLM objective, but differing in
+architecture scale and training configuration.
+
+% ----------------------------------------------------------------
+\subsection{Pre-training Data}
+\label{subsec:pretraining-data}
+
+HelaBERT-Small was pre-trained on approximately \textbf{900 million tokens} and HelaBERT-Large on approximately \textbf{1.1 billion tokens} of Sinhala text sourced from three corpora:
+
+\begin{itemize}
+  \item \textbf{MADLAD-400} \cite{kudugunta2023madlad}: the Sinhala
+        subset of the multilingual document-level dataset.
+  \item \textbf{CulturaX} \cite{nguyen-etal-2024-culturax}: the Sinhala
+        subset of the cleaned multilingual web corpus.
+  \item \textbf{Custom Sinhala Corpus}: a dataset compiled from
+        Sinhala Wikipedia, Sinhala news articles, and Sinhala web crawl
+        data.
+\end{itemize}
+
+% ----------------------------------------------------------------
+\subsection{Data Preprocessing}
+\label{subsec:preprocessing}
+Raw text was NFC-normalized, invisible Unicode characters removed (retaining
+ZWJ/ZWNJ for Sinhala ligature rendering), and lines lacking Sinhala script or fewer than five characters discarded. Non-Sinhala
+characters were stripped, preserving ASCII digits, punctuation, and ZWJ/ZWNJ.
+Repeated punctuation, extra whitespace, unmatched brackets, and date-like
+numeric patterns were then normalized before tokenization with the SentencePiece
+Unigram model described below.
+
+% ----------------------------------------------------------------
+\subsection{Tokenizer}
+\label{subsec:tokenizer}
+
+Both models use a \textbf{SentencePiece Unigram} tokenizer
+\cite{kudo-richardson-2018-sentencepiece} with a vocabulary size of 32,000 and a
+character coverage of 99.95\%. The tokenizer is trained from scratch on
+a $\sim$180M-token subset of the pre-training corpus described in
+Section~\ref{subsec:pretraining-data}, rather than adapted from an
+existing multilingual vocabulary. Operating directly on raw Unicode
+without word-boundary assumptions, it is well-suited to Sinhala's
+agglutinative morphology and complex script.
+
+% ----------------------------------------------------------------
+\subsection{Model Architectures}
+\label{subsec:model-arch}
+
+Both models follow the standard BERT encoder-only architecture
+\cite{devlin-etal-2019-bert} with MLM as the pre-training objective.
+Table~\ref{tab:arch} compares the two configurations.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+\textbf{Parameter} & \textbf{Small} & \textbf{Large} \\
+\midrule
+Parameters             & $\sim$23.3M & $\sim$110M  \\
+Hidden size            & 384         & 768         \\
+Transformer layers     & 6           & 12          \\
+Attention heads        & 6           & 12          \\
+Intermediate size      & 1,536       & 3,072       \\
+Max sequence length    & 512         & 512         \\
+Vocabulary size        & 32,000      & 32,000      \\
+Activation function    & GELU        & GELU        \\
+Position embeddings    & Absolute    & Absolute    \\
+Hidden dropout         & 0.1         & 0.1         \\
+Attention dropout      & 0.1         & 0.1         \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Architecture comparison between HelaBERT-Small and HelaBERT-Large.}
+\label{tab:arch}
+\end{table}
+
+\paragraph{MLM Objective.}
+At each step, 15\% of non-padding tokens are selected: 80\% replaced with
+\texttt{[MASK]}, 10\% with a random token, and 10\% left unchanged.
+Cross-entropy loss is computed only over masked positions; unmasked
+positions are assigned label $-100$ and excluded.
+
+% ----------------------------------------------------------------
+\subsection{Pre-training Configuration}
+\label{subsec:pretraining-config}
+
+Both models were pre-trained using the HuggingFace \texttt{Trainer} API
+\cite{wolf-etal-2020-transformers} with a custom \texttt{SimpleMLMCollator}
+applying masking per batch at runtime.\footnote{\small Pre-training code:
+\url{https://anonymous.4open.science/r/HelaBERT-Train}. Code was developed
+with assistance from Claude Code (Anthropic).} Full hyperparameters are listed in
+Table~\ref{tab:pretrain-config} (Appendix~\ref{sec:appendix-hyperparams}).
+\begin{comment}
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Small} & \textbf{Large} \\
+\midrule
+Sequence length             & 256 (stride 128) & 512             \\
+Total training samples      & $\sim$7.4M       & $\sim$4.3M      \\
+Train / validation split    & 90\% / 10\%      & 90\% / 10\%     \\
+MLM probability             & 15\%             & 15\%            \\
+Per-device batch size       & 32               & 256             \\
+Gradient accumulation steps & 8                & 1               \\
+Effective batch size        & 256              & 256             \\
+Learning rate               & $1\times10^{-4}$ & $1\times10^{-4}$\\
+LR scheduler                & Cosine           & Cosine          \\
+Warmup ratio                & 5\%              & 10\%            \\
+Weight decay                & 0.01             & 0.01            \\
+Epochs                      & 2                & 6               \\
+Mixed precision             & FP16             & BF16            \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Pre-training hyperparameters for HelaBERT-Small and HelaBERT-Large.}
+\label{tab:pretrain-config}
+\end{table}
+\end{comment}
+
+% ----------------------------------------------------------------
+\subsection{Pre-training Results}
+\label{subsec:pretraining-results}
+
+HelaBERT-Small trained for 2 epochs ($\sim$52,000 steps). Training loss
+decreased from $\sim$10.0 to 3.69 and validation loss from $\sim$7.0 to
+3.49, with no significant overfitting observed
+(Figure~\ref{fig:loss-curve-small}).
+
+HelaBERT-Large trained for 6 epochs ($\sim$90,700 steps). Training loss
+decreased from $\sim$10.3 to 2.26 and validation loss from $\sim$7.5 to
+2.17, again with no significant overfitting
+(Figure~\ref{fig:loss-curve-large}). The substantially lower
+final loss relative to HelaBERT-Small reflects the larger model's
+representational capacity. Final metrics for both models are reported in
+Table~\ref{tab:pretrain-results}.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+\textbf{Metric}        & \textbf{Small} & \textbf{Large} \\
+\midrule
+Final train loss       & 3.69  & 2.26  \\
+Final eval loss        & 3.49  & 2.17  \\
+Total training steps   & $\sim$52,000 & $\sim$90,700 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Pre-training results for HelaBERT-Small and HelaBERT-Large.}
+\label{tab:pretrain-results}
+\end{table}
+
+\begin{figure}[t]
+  \includegraphics[width=\columnwidth]{images/train_eval_loss_small.png}
+  \caption{Training and validation loss curves for HelaBERT-Small.}
+  \label{fig:loss-curve-small}
+\end{figure}
+
+\begin{figure}[t]
+  \includegraphics[width=\columnwidth]{images/train_eval_loss_large.png}
+  \caption{Training and validation loss curves for HelaBERT-Large.}
+  \label{fig:loss-curve-large}
+\end{figure}
+
+% ----------------------------------------------------------------
+\subsection{Hardware and Environmental Impact}
+\label{subsec:hardware}
+HelaBERT-Small was trained on a single NVIDIA RTX 4060 (8\,GB, 55\,W) for
+$\sim$16 hours, yielding an estimated footprint of $\approx$0.29\,kg
+CO$_2$eq (Sri Lanka grid: 0.329\,kg CO$_2$/kWh \cite{owid-carbon-intensity}).
+HelaBERT-Large was trained on an AMD Instinct MI300X (192\,GB, 700\,W) via
+DigitalOcean (Atlanta) for $\sim$22.5 hours, giving $\approx$6.09\,kg
+CO$_2$eq (US-SRSO grid: 0.384\,kg CO$_2$/kWh \cite{owid-carbon-intensity}).
+
+% ================================================================
+\section{Fine-tuning Datasets}
+\label{sec:finetuning-datasets}
+
+We fine-tune and evaluate both HelaBERT models on four Sinhala text
+classification tasks, following the methodologies used by
+\citet{dhananjaya-etal-2022-bertifying} to enable direct comparison.
+
+% ----------------------------------------------------------------
+\subsection{News Category Classification}
+
+Sinhala news sentences across five categories: \textit{political},
+\textit{business}, \textit{technology}, \textit{sports}, and
+\textit{entertainment}. Originally introduced by
+\citet{de2015sinhala} and cleaned by
+\citet{dhananjaya-etal-2022-bertifying}.\footnote{\small\url{https://huggingface.co/datasets/NLPC-UOM/Sinhala-News-Category-classification}}
+
+% ----------------------------------------------------------------
+\subsection{News Source Classification}
+
+Sinhala news headlines from nine online sources. Derived from
+\citet{sachintha2021exploiting} and processed by
+\citet{dhananjaya-etal-2022-bertifying}.\footnote{\small\url{https://huggingface.co/datasets/NLPC-UOM/Sinhala-News-Source-classification}}
+
+% ----------------------------------------------------------------
+\subsection{Sentiment Analysis}
+\label{subsec:sentiment-dataset}
+
+We use a publicly available Sinhala sentiment dataset with three labels:
+\textsc{positive}, \textsc{negative}, and \textsc{neutral}.\footnote{\small\url{https://huggingface.co/datasets/sinhala-nlp/sinhala-sentiment-analysis}}
+
+We note that \citet{dhananjaya-etal-2022-bertifying} and all prior
+baselines were evaluated on a different four-class sentiment dataset that
+also includes a \textsc{conflict} label; that dataset is no longer
+publicly available. Our sentiment results therefore use a different,
+publicly accessible three-class dataset and are \textbf{not directly
+comparable} to those baselines on this task specifically. We report them
+alongside the other baselines for reference, with this distinction
+clearly noted.
+
+% ----------------------------------------------------------------
+\subsection{Writing Style Classification}
+
+Longer-form Sinhala text across four styles: \textsc{news},
+\textsc{academic}, \textsc{creative}, and \textsc{blog}. Originally compiled by \citet{upeksha2015corpus} and released by
+\citet{dhananjaya-etal-2022-bertifying}.\footnote{\small\url{https://huggingface.co/datasets/NLPC-UOM/Writing-style-classification}}
+
+% ----------------------------------------------------------------
+\subsection{Dataset Overview}
+
+Table~\ref{tab:datasets} summarises statistics for all four datasets.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Dataset} & \textbf{Classes} & \textbf{Train} & \textbf{Test} & \textbf{Avg.\ W} \\
+\midrule
+News Category  & 5 & 2,596  & 640   & 23.8  \\
+News Source    & 9 & 18,280 & 4,571 & 8.3   \\
+Sentiment  & 3 & 2,049  & 513   & 16.8  \\
+Writing Style  & 4 & 10,008 & 2,462 & 182.6 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Summary statistics of the four fine-tuning datasets. Avg.\ Words
+computed over the training split.}
+\label{tab:datasets}
+\end{table}
+
+% ================================================================
+\section{Fine-tuning Methodology}
+\label{sec:finetuning}
+
+We fine-tune both HelaBERT models on the four tasks described above.\footnote{\small Fine-tuning code:
+\url{https://anonymous.4open.science/r/HelaBERT_Analysis}. Code was developed
+with assistance from Claude Code (Anthropic).}
+All experiments follow the evaluation setup of
+\citet{dhananjaya-etal-2022-bertifying}: 5 independent training runs
+with different random seeds and macro-F$_1$ as the primary evaluation
+metric.
+
+\paragraph{Data splits and model selection.}
+Each dataset is partitioned once into a stratified 80/20 train/test
+split, and the two partitions are stored separately. The test partition
+(Table~\ref{tab:datasets}) is held out and is never used for training
+or for selecting a model. Within every run, the training partition is
+further divided 80/20 into a training and a validation set; the
+validation set alone drives checkpoint selection. The selected
+checkpoint is then evaluated once on the held-out test partition, and
+that score is what we report. To make reproduction exact rather than
+merely protocol-equivalent, the exact train/validation/test membership
+used for every dataset and seed is released as index files alongside
+the fine-tuning code.
+
+For the baseline comparison in Table~\ref{tab:comparison} we report,
+across the five seeds, the run with the highest test macro-F$_1$ for
+each task and model. This is the reporting convention used by
+\citet{dhananjaya-etal-2022-bertifying}, whose published figures serve
+as our baselines; retaining it keeps that table like-for-like, since
+both sets of numbers are then obtained under the same protocol. Because
+choosing the best seed by its test score is itself a form of test-set
+selection and inflates every figure upward, all comparisons between
+classification heads in Section~\ref{sec:coattn} are additionally
+reported as mean $\pm$ standard deviation over the five seeds
+(Table~\ref{tab:coattn_meanstd}), and we read any head-to-head
+difference against that seed-to-seed spread.
+
+% ----------------------------------------------------------------
+\subsection{Standard Classification Head}
+\label{sec:cls-head}
+
+For all four tasks, the fine-tuning architecture consists of the
+pre-trained HelaBERT backbone followed by a classification head applied
+to the \texttt{[CLS]} token representation
+$\mathbf{h}_{\texttt{CLS}} \in \mathbb{R}^H$:
+\begin{equation}
+  \hat{y} = \mathrm{Linear}(\mathrm{Dropout}(\mathbf{h}_{\texttt{CLS}})).
+\end{equation}
+The linear layer maps from hidden size $H$ to the number of classes, with
+dropout probability 0.1.
+
+% ----------------------------------------------------------------
+\subsection{Training Configuration}
+\label{sec:training}
+
+All models are trained using the HuggingFace \texttt{Trainer} API
+\cite{wolf-etal-2020-transformers} with AdamW optimization, linear
+learning rate scheduling with a 6\% warmup ratio, weight decay 0.01,
+batch size 16, and FP16 mixed precision. Every configuration is run
+with five seeds (42, 123, 456, 789, 1024); within each run the
+checkpoint is chosen on the validation split as described above.
+Per-task hyperparameters are listed in Table~\ref{tab:hyperparams}.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+& \textbf{News Cat.} & \textbf{News Src.} & \textbf{Senti.} & \textbf{Style} \\
+\midrule
+LR (Small)    & 1e-5 & 5e-5 & 3e-5 & 1e-5 \\
+LR (Large)    & 3e-5 & 5e-5 & 5e-6 & 1e-5 \\
+Epochs (Small)& 10   & 3    & 6    & 3    \\
+Epochs (Large)& 3    & 3    & 10   & 3    \\
+Max seq. len. & 512  & 512  & 512  & 512  \\
+Batch size    & \multicolumn{4}{c}{16} \\
+Weight decay  & \multicolumn{4}{c}{0.01} \\
+Warmup ratio  & \multicolumn{4}{c}{0.06} \\
+LR schedule   & \multicolumn{4}{c}{Linear} \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Fine-tuning hyperparameters per task. LR = learning rate.}
+\label{tab:hyperparams}
+\end{table}
+
+% ================================================================
+\section{Results: Comparison with Baselines}
+\label{sec:results}
+
+Table~\ref{tab:comparison} reports macro-F$_1$ scores for HelaBERT-Small
+and HelaBERT-Large alongside baseline results reported by
+\citet{dhananjaya-etal-2022-bertifying}. The baselines include LaBSE,
+LASER, XLM-R (base and large), SinBERT$_O$, SinhalanBERT$_O$,
+SinBERT-Small, and SinBERT-Large, all evaluated on the same News
+Category, News Source, and Writing Style datasets. We adopt this
+baseline set because SinBERT remains the only publicly released
+Sinhala transformer encoder, so reusing the figures of
+\citet{dhananjaya-etal-2022-bertifying} on their own datasets and
+evaluation protocol provides the closest available basis for
+comparison. As noted in
+Section~\ref{subsec:sentiment-dataset}, sentiment results for HelaBERT
+are \textbf{not directly comparable} to the baselines due to the use of
+a different three-class dataset; they are included for completeness with
+an explicit marker.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model} &
+\textbf{Sentiment$^\dagger$} &
+\textbf{News Source} &
+\textbf{News Category} &
+\textbf{Writing Style} \\
+\midrule
+Baseline (majority class)      & 59.42 (w-F$_1$) & ---   & ---   & ---   \\
+LaBSE                          & 20.63           & 11.85 & 24.09 & ---   \\
+LASER                          & 54.07           & 28.84 & 48.54 & 87.06 \\
+XLM-R$_{\text{base}}$          & 58.08           & 58.29 & 85.12 & 96.89 \\
+XLM-R$_{\text{large}}$         & 60.45           & 61.84 & 89.54 & 98.41 \\
+SinBERT$_O$                    & 50.83           & 57.22 & 78.07 & 93.84 \\
+SinhalanBERT$_O$               & 49.71           & 57.34 & 82.73 & 94.10 \\
+SinBERT-Small                  & 53.85           & 60.42 & 84.75 & 95.00 \\
+SinBERT-Large                  & 54.08           & 60.51 & 85.19 & 95.49 \\
+\midrule
+\textbf{HelaBERT-Small} & \textbf{65.34}  & \textbf{60.16} & \textbf{85.97} & \textbf{95.92} \\
+\textbf{HelaBERT-Large} & \textbf{64.60}  & \textbf{63.65} & \textbf{90.38} & \textbf{97.73} \\
+\bottomrule
+\end{tabular}
+\caption{Macro-F$_1$ (\%) comparison on four Sinhala text classification
+tasks. All baseline results are taken from \citet{dhananjaya-etal-2022-bertifying}.
+$^\dagger$Sentiment results for HelaBERT models are evaluated on a
+different publicly available 3-class dataset (positive/negative/neutral);
+all other models used a 4-class dataset (including \textsc{conflict})
+that is no longer publicly available. These columns are \textbf{not
+directly comparable}.}
+\label{tab:comparison}
+\end{table*}
+
+\paragraph{News Category.}
+HelaBERT-Large achieves 90.38\% macro-F$_1$, surpassing XLM-R-large
+(89.54\%) by 0.8 points and outperforming all SinBERT variants by a
+margin of 5.2--5.6 points over SinBERT-Large (85.19\%) and
+SinBERT-Small (84.75\%) respectively.
+HelaBERT-Small (85.97\%) outperforms both SinBERT-Small (84.75\%) and
+SinBERT-Large (85.19\%) by 1.2 and 0.8 points respectively.
+
+\paragraph{News Source.}
+HelaBERT-Large (63.65\%) outperforms all SinBERT models and XLM-R models,
+and exceeds SinBERT-Large by 3.1 points. HelaBERT-Small (60.16\%)
+is comparable to SinBERT-Small (60.42\%), falling marginally short
+by 0.3 points. News source is the most
+challenging task, reflecting stylistic overlap across sources.
+
+\paragraph{Writing Style.}
+HelaBERT-Large achieves 97.73\%, falling 0.7 points short of XLM-R-large
+(98.41\%) but outperforming all SinBERT models by a clear margin of 2.2
+points over the best SinBERT-Large (95.49\%).
+HelaBERT-Small (95.92\%) similarly outperforms all SinBERT variants
+on this task.
+
+\paragraph{Sentiment.}
+As discussed, HelaBERT-Small (65.34\%) and HelaBERT-Large (64.60\%) were
+evaluated on a three-class dataset. The baseline figures are shown for
+reference only and should not be interpreted as performance comparisons.
+
+% ================================================================
+\section{Dual Pooling Classification Head}
+\label{sec:coattn}
+
+Standard fine-tuning for classification uses only the \texttt{[CLS]}
+token representation as the sequence summary. We propose a
+\textbf{dual pooling} classification head that scores each token
+against the \texttt{[CLS]} vector to form a single shared salience
+map, then pools the token sequence twice under that map using two
+complementary normalizations. With a single query and a single
+sequence, the affinity is a vector rather than a matrix and both
+pooled views are monotone transforms of the same scores; the head is
+therefore a dual pooling scheme over a shared attention map rather
+than bidirectional co-attention between two distinct inputs. We apply
+this head to all four tasks on both HelaBERT-Small and
+HelaBERT-Large.
+
+% ----------------------------------------------------------------
+\subsection{Dual Pooling Architecture}
+\label{subsec:coattn-arch}
+
+Given the encoder output, let
+$\mathbf{c} = \mathbf{h}_0 \in \mathbb{R}^H$ be the \texttt{[CLS]}
+vector and $\mathbf{T} = \{\mathbf{h}_1, \ldots, \mathbf{h}_{T}\}
+\in \mathbb{R}^{T \times H}$ be the remaining token representations,
+with $\mathbf{m} \in \{0,1\}^T$ the corresponding padding mask.
+
+A shared affinity score is computed for each token position $i$:
+\begin{equation}
+  a_i = \frac{1}{\sqrt{H}}\, \mathbf{v}^\top
+  \tanh\!\bigl(\mathbf{W}_c\,\mathbf{c} + \mathbf{W}_t\,\mathbf{h}_i\bigr),
+\end{equation}
+where $\mathbf{W}_c, \mathbf{W}_t \in \mathbb{R}^{H \times H}$ and
+$\mathbf{v} \in \mathbb{R}^H$ are learned parameters.
+
+We used $\frac{1}{\sqrt{H}}\,$ scaling to keep the affinity scores at a stable magnitude as the hidden dimension increases, preventing the attention scores from becoming excessively large and promoting stable optimization.
+
+\paragraph{Pooled view 1: softmax normalization.}
+Softmax normalization of the affinity over real token positions yields
+a competitive, peaked pooling of the token sequence:
+\begin{equation}
+  \boldsymbol{\alpha} = \mathrm{softmax}\bigl(\mathbf{a} + (1-\mathbf{m}) \cdot (-10^4)\bigr),
+  \quad
+  \tilde{\mathbf{c}} = \boldsymbol{\alpha}\,\mathbf{T}.
+\end{equation}
+Padding positions are masked to $-10^4$ before softmax to prevent
+numerical overflow in FP16.
+
+\paragraph{Pooled view 2: sigmoid gating.}
+Gating the same affinity with a sigmoid and renormalizing over the
+padding mask provides a second, non-competitive \texttt{[CLS]}-guided
+summary of the token sequence:
+\begin{equation}
+  \boldsymbol{\beta} = \sigma(\mathbf{a}) \odot \mathbf{m},
+  \quad
+  \hat{\boldsymbol{\beta}} = \frac{\boldsymbol{\beta}}
+      {\sum_j \beta_j + \varepsilon},
+  \quad
+  \tilde{\mathbf{T}} = \hat{\boldsymbol{\beta}}\,\mathbf{T}.
+\end{equation}
+
+\paragraph{Classification head.}
+The two pooled vectors are layer-normalized, concatenated, and passed
+through a two-layer MLP:
+\begin{align}
+  \mathbf{f} &= \bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
+                \mathrm{LN}(\tilde{\mathbf{T}})\bigr]
+                \in \mathbb{R}^{2H}, \\
+  \mathbf{h} &= \mathrm{Linear}_{2H \to H}\!\bigl(\mathrm{Dropout}(\mathbf{f})\bigr), \\
+  \mathbf{g} &= \mathrm{Dropout}\!\bigl(\mathrm{GELU}(\mathbf{h})\bigr), \\
+  \hat{y}    &= \mathrm{Linear}_{H \to C}(\mathbf{g}),
+\end{align}
+where $C$ is the number of classes.
+
+Figure~\ref{fig:coattn-arch} illustrates the full architecture.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.88\textwidth}{!}{%
+\begin{tikzpicture}[
+  base/.style={
+    rectangle, rounded corners=3pt,
+    minimum width=3.2cm, minimum height=0.58cm,
+    font=\small, align=center, inner sep=4pt,
+    draw=black!70, thick},
+  encoder/.style ={base, fill=gray!12},
+  split/.style   ={base, fill=teal!14,   minimum width=2.2cm},
+  affinity/.style={base, fill=violet!12, minimum width=6.4cm},
+  dir1/.style    ={base, fill=blue!10,   minimum width=2.8cm},
+  dir2/.style    ={base, fill=orange!12, minimum width=2.8cm},
+  combine/.style ={base, fill=violet!12, minimum width=6.4cm},
+  mlp/.style     ={base, fill=purple!10, minimum width=7.2cm},
+  output/.style  ={base, fill=yellow!15, minimum width=2.8cm,
+                   rounded corners=8pt},
+  arr/.style={-{Stealth[length=4pt,width=3pt]}, thick, black!65},
+  darr/.style={-{Stealth[length=4pt,width=3pt]}, thick,
+               black!40, densely dashed},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt},
+]
+\node[encoder] (enc) {HelaBERT Encoder};
+
+\node[split, below left=1.5cm and 0.8cm of enc]  (cls)
+    {\texttt{[CLS]} vector\\[1pt]\scriptsize$\mathbf{c}\in\mathbb{R}^{H}$};
+\node[split, below=1.5cm of enc] (tok)
+    {Token sequence\\[1pt]\scriptsize$\mathbf{T}\in\mathbb{R}^{T\times H}$};
+\node[split, below right=1.5cm and 0.8cm of enc] (msk)
+    {Padding mask\\[1pt]\scriptsize$\mathbf{m}\in\{0,1\}^{T}$};
+
+\draw[arr] (enc.south) -- ++(0,-0.2) -| (cls.north);
+\draw[arr] (enc.south) -- (tok.north);
+\draw[arr] (enc.south) -- ++(0,-0.2) -| (msk.north);
+\node[lbl, above=0.7cm of cls] {$[:,0,:]$};
+\node[lbl, above=0.7cm of tok] {$[:,1{:},:]$};
+\node[lbl, above=0.7cm of msk] {\texttt{attn}$[:,1{:}]$};
+
+\node[affinity, below=0.7cm of tok] (aff)
+    {Shared affinity\quad
+     \scriptsize$a_i = \dfrac{1}{\sqrt{H}}\,
+       \mathbf{v}^{\!\top}\tanh\!\bigl(\mathbf{W}_c\mathbf{c}
+       +\mathbf{W}_t\mathbf{h}_i\bigr)$};
+
+\draw[arr] (cls.south) |- ([yshift=3pt]aff.west);
+\draw[arr] (tok.south) -- (aff.north);
+
+\node[dir1, below left=1.2cm and 0.3cm of aff] (d1)
+    {\textbf{View 1:} softmax normalization\\[1pt]
+     \scriptsize$\boldsymbol{\alpha}=\mathrm{softmax}\bigl(\mathbf{a}+(1-\mathbf{m})\cdot(-10^4)\bigr),\;
+       \tilde{\mathbf{c}}=\boldsymbol{\alpha}\,\mathbf{T}$};
+\node[dir2, below right=1.2cm and 0.3cm of aff] (d2)
+    {\textbf{View 2:} sigmoid gating\\[1pt]
+     \scriptsize$\boldsymbol{\beta}=\sigma(\mathbf{a})\odot\mathbf{m},\;
+       \tilde{\mathbf{T}}=(\boldsymbol{\beta}/{\textstyle\sum}\beta_j)\,\mathbf{T}$};
+
+\draw[arr] (aff.south) -- ++(0,-0.4) -| (d1.north);
+\draw[arr] (aff.south) -- ++(0,-0.4) -| (d2.north);
+
+\draw[darr] (msk.south) -- ++(0,-0.5) -| (d2.north)
+    node[lbl, pos=0.62, right=4pt, fill=white]
+    {\normalsize$\mathbf{m}$};
+\draw[darr] (msk.south) -- ++(0,-2.4) -- ++(-6,0) |- (d1.east)
+    node[lbl, pos=0.72, above=3pt, fill=white]
+    {\normalsize$\mathbf{m}$};
+
+\node[combine, below=2.6cm of aff] (lncat)
+    {LayerNorm $+$ Concat\quad
+     \scriptsize$\mathbf{f}=\bigl[\mathrm{LN}(\tilde{\mathbf{c}});\,
+       \mathrm{LN}(\tilde{\mathbf{T}})\bigr]\in\mathbb{R}^{2H}$};
+
+\draw[arr] (d1.south) |- ([yshift=-3pt]lncat.west);
+\draw[arr] (d2.south) |- ([yshift=-3pt]lncat.east);
+
+\node[mlp, below=0.6cm of lncat] (mlp)
+    {MLP Classifier\quad
+     \scriptsize Dropout $\to$ Linear$(2H\!\to\!H)$ $\to$
+       GELU $\to$ Dropout $\to$ Linear$(H\!\to\!C)$};
+
+\draw[arr] (lncat.south) -- (mlp.north);
+
+\node[output, below=0.6cm of mlp] (out)
+    {$\hat{y}\in\mathbb{R}^{C}$\quad(logits)};
+
+\draw[arr] (mlp.south) -- (out.north);
+
+\begin{scope}[on background layer]
+  \node[draw=teal!50, dashed, rounded corners=5pt, fill=teal!4,
+        fit=(cls)(tok)(msk), inner sep=5pt,
+        label={[font=\scriptsize\color{teal!70!black}]above:encoder output split}
+       ] {};
+  \node[draw=violet!40, dashed, rounded corners=5pt, fill=violet!3,
+        fit=(aff), inner sep=5pt] {};
+  \node[draw=blue!35, dashed, rounded corners=5pt, fill=blue!3,
+        fit=(d1), inner sep=5pt] {};
+  \node[draw=orange!45, dashed, rounded corners=5pt, fill=orange!3,
+        fit=(d2), inner sep=5pt] {};
+\end{scope}
+\end{tikzpicture}%
+}
+\caption{Dual pooling classification head on top of HelaBERT.
+The encoder output is split into the \texttt{[CLS]} vector $\mathbf{c}$,
+the token sequence $\mathbf{T}$, and a padding mask $\mathbf{m}$.
+A shared affinity vector is computed via additive attention.
+\textbf{View~1} (blue): softmax normalization of the affinity pools the
+token sequence into $\tilde{\mathbf{c}}$.
+\textbf{View~2} (orange): sigmoid gating of the same affinity pools it
+into $\tilde{\mathbf{T}}$.
+Both outputs are layer-normalized, concatenated to $\mathbb{R}^{2H}$,
+and passed through a two-layer MLP to produce class logits.}
+\label{fig:coattn-arch}
+\end{figure*}
+
+% ----------------------------------------------------------------
+\subsection{Training Configuration}
+\label{subsec:coattn-training}
+
+The dual pooling classification head uses the same 5-run seed protocol,
+data splits, and model selection procedure as the standard fine-tuning
+experiments (Section~\ref{sec:finetuning}). Hyperparameters are identical to those in
+Table~\ref{tab:hyperparams} for each respective task.
+
+% ----------------------------------------------------------------
+\subsection{Results Across All Tasks}
+\label{subsec:coattn-results}
+
+Table~\ref{tab:coattn_all} summarises best-run macro-F$_1$ for both the
+standard and dual pooling classification heads across all four tasks
+and both model sizes, and Table~\ref{tab:coattn_meanstd} reports the
+same comparison as mean $\pm$ standard deviation over the five seeds.
+Detailed sentiment results including per-class scores are provided in
+Tables~\ref{tab:coattn_sentiment} and~\ref{tab:coattn_perclass}.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Model} & \textbf{Head} &
+\textbf{News Cat.} & \textbf{News Src.} &
+\textbf{Sentiment} & \textbf{Writing} \\
+\midrule
+\multirow{3}{*}{Small}
+  & Standard  & 85.97 & 60.16 & 65.34 & 95.92 \\
+  & Dual pooling & 89.02 & 59.90 & 69.27 & 96.42 \\
+  & $\Delta$  & \textbf{+3.05} & \textit{$-$0.26} & \textbf{+3.93} & +0.50 \\
+\midrule
+\multirow{3}{*}{Large}
+  & Standard  & 90.38 & 63.65 & 64.60 & 97.73 \\
+  & Dual pooling & 90.50 & 63.31 & 70.22 & 97.75 \\
+  & $\Delta$  & +0.12 & \textit{$-$0.34} & \textbf{+5.62} & +0.02 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Standard \texttt{[CLS]}-linear head vs.\ dual pooling classification head:
+macro-F$_1$ (\%) on all four tasks (best run of 5 seeds).
+$\Delta$ = dual pooling $-$ standard. Positive $\Delta$ favours
+dual pooling; negative values in \textit{italics}.}
+\label{tab:coattn_all}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Model} & \textbf{Head} &
+\textbf{News Cat.} & \textbf{News Src.} &
+\textbf{Sentiment} & \textbf{Writing} \\
+\midrule
+\multirow{3}{*}{Small}
+  & Standard     & 86.07 $\pm$ 0.33 & 59.68 $\pm$ 0.25 & 65.37 $\pm$ 2.01 & 95.81 $\pm$ 0.18 \\
+  & Dual pooling & 88.07 $\pm$ 0.84 & 60.00 $\pm$ 0.39 & 67.65 $\pm$ 0.96 & 96.49 $\pm$ 0.21 \\
+  & $\Delta$     & \textbf{+2.00} & +0.32 & \textbf{+2.28} & \textbf{+0.68} \\
+\midrule
+\multirow{3}{*}{Large}
+  & Standard     & 88.41 $\pm$ 1.08 & 61.99 $\pm$ 0.12 & 61.68 $\pm$ 1.31 & 97.45 $\pm$ 0.24 \\
+  & Dual pooling & 88.95 $\pm$ 0.46 & 62.03 $\pm$ 0.54 & 66.45 $\pm$ 1.62 & 97.49 $\pm$ 0.17 \\
+  & $\Delta$     & +0.54 & +0.04 & \textbf{+4.77} & +0.04 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Standard vs.\ dual pooling classification head: macro-F$_1$
+(\%, mean $\pm$ s.d.\ over the 5 seeds; checkpoint selection on the
+validation split). $\Delta$ = dual pooling $-$ standard; bold marks
+differences larger than the standard deviation of both configurations.}
+\label{tab:coattn_meanstd}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model / Head} & \textbf{Acc.} & \textbf{Macro-F$_1$} & \textbf{W-F$_1$} \\
+\midrule
+GPT-4o-mini$^\ddagger$     & 62.18 & 63.12 & 60.56 \\
+\midrule
+HelaBERT-Small, standard   & 65.89 & 65.34 & 65.81 \\
+HelaBERT-Small, dual pooling    & 68.81 & 69.27 & 69.04 \\
+\quad$\Delta$ (dual pooling $-$ std.) & \textbf{+2.92} & \textbf{+3.93} & \textbf{+3.23} \\
+\midrule
+HelaBERT-Large, standard   & 65.30 & 64.60 & 65.39 \\
+HelaBERT-Large, dual pooling    & 71.35 & 70.22 & 70.96 \\
+\quad$\Delta$ (dual pooling $-$ std.) & \textbf{+6.05} & \textbf{+5.62} & \textbf{+5.57} \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Standard vs.\ dual pooling sentiment results (best run of 5).
+All figures on the same 3-class test set ($N=513$).
+$^\ddagger$GPT-4o-mini evaluated with few-shot prompting ($k{=}3$ per
+class), temperature 0, single run; prompt and per-class results in
+Appendix~\ref{sec:appendix-gpt}.}
+\label{tab:coattn_sentiment}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{3}{c}{\textbf{Standard}} & \multicolumn{3}{c}{\textbf{Dual pooling}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+\textbf{Model} & NEG & NEU & POS & NEG & NEU & POS \\
+\midrule
+Small & 55.12 & 65.05 & 75.00 & 61.34 & 66.05 & 76.43 \\
+Large & 54.89 & 65.15 & 66.91 & 58.37 & 70.56 & 76.19 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Per-class F$_1$ for standard vs.\ dual pooling on sentiment
+(best run; $N=513$). NEG = negative, NEU = neutral, POS = positive.}
+\label{tab:coattn_perclass}
+\end{table}
+
+\paragraph{Sentiment benefits most.}
+The dual pooling head yields the largest gains on sentiment:
+$+3.9$ macro-F$_1$ points for HelaBERT-Small and $+5.6$ points for
+HelaBERT-Large over the respective standard baselines in the best run,
+and $+2.3$ and $+4.8$ points on average over seeds
+(Table~\ref{tab:coattn_meanstd}), well outside the seed-to-seed
+spread in both cases. For
+HelaBERT-Small, the gain is driven primarily by the \textsc{negative}
+class, whose recall improves from 51\% to 74\% ($+$23 points) while
+F$_1$ increases from 55.12 to 61.34. The \textsc{neutral} and
+\textsc{positive} classes are largely unaffected ($+$1.00 and $+$1.43
+F$_1$ points respectively).
+For HelaBERT-Large, the pattern differs: \textsc{negative} recall
+slightly decreases (55\%$\to$51\%) but precision gains 14 points
+(55\%$\to$69\%), yielding a net F$_1$ improvement of $+$3.48 points.
+More notably, the \textsc{neutral} class improves by $+$5.41 F$_1$
+points (65.15$\to$70.56), and \textsc{positive} improves by $+$9.28
+(66.91$\to$76.19),
+suggesting that the larger model's richer representations allow
+dual pooling to resolve ambiguous sentiment boundaries between
+neutral and the other classes.
+
+The larger absolute gain for HelaBERT-Large (+5.6 pp) relative to
+HelaBERT-Small (+3.9 pp) is consistent with the intuition that richer
+768-dimensional token representations provide more informative keys and
+values for the dual pooling computation. We stress, however, that this
+is only one of two admissible readings: as Table~\ref{tab:hyperparams}
+shows, HelaBERT-Large was fine-tuned on sentiment for 10 epochs against
+6 for HelaBERT-Small, so a longer training budget for the head's
+additional parameters could equally account for the difference. We
+return to this below.
+
+\paragraph{Disentangling width from training budget.}
+Across Table~\ref{tab:hyperparams}, the tasks on which the head helps
+most are also those given the most epochs, so representational width
+and optimisation budget are confounded in the main results. To
+separate them we re-ran news category and sentiment --- the two tasks
+whose settings differ between sizes --- with a single shared
+learning rate and epoch count for both models
+(Appendix~\ref{sec:appendix-budget}, Table~\ref{tab:appendix-budget}).
+On news category, with both sizes at 10 epochs, the picture is
+unchanged: HelaBERT-Small still gains more from the head ($+1.5$ pp,
+mean over seeds) than HelaBERT-Large ($+0.3$ pp), and extending
+HelaBERT-Large from 3 to 10 epochs raises \emph{both} heads by about
+one point without widening the gap between them. The
+capacity explanation for news category therefore survives a matched
+budget. On sentiment the shared setting adopts HelaBERT-Large's
+learning rate ($5\times10^{-6}$), which is far too low for
+HelaBERT-Small: its standard head falls from 65.4 to 50.0 macro-F$_1$
+and the dual pooling head no longer helps ($-1.4$ pp, within a
+$\pm3.6$ seed spread). A budget-matched comparison on sentiment is
+thus uninformative for the smaller model rather than evidence either
+way, and we are unable to cleanly attribute the larger sentiment gain
+of HelaBERT-Large to width alone. We present the width account as a
+hypothesis and note the budget difference as an alternative
+explanation.
+
+\paragraph{News category shows moderate gains for the small model.}
+HelaBERT-Small improves by $+3.1$ points on news category in the best
+run ($+2.0$ on average, more than twice the standard deviation of
+either head), while HelaBERT-Large gains only $+0.1$ points ($+0.5$ on
+average, within seed noise). We attribute this asymmetry
+to representational capacity: at $H{=}384$, the \texttt{[CLS]} vector
+provides a weaker sequence summary, and dual pooling supplies a
+meaningful second-order aggregation over the token sequence. At
+$H{=}768$, the encoder's contextualised \texttt{[CLS]} representation
+already captures sufficient category information, leaving little room
+for the dual pooling head to contribute further.
+
+\paragraph{News source classification shows no benefit.}
+The dual pooling head performs marginally worse on news source
+classification in the best run for both model sizes ($\sim$0.3 pp for
+Small, $\sim$0.3 pp for Large), but the seed means move the other way
+($+0.32$ and $+0.04$ pp) and both differences lie within one standard
+deviation; the head is therefore neutral rather than harmful on this
+task. News source headlines average only $\sim$8
+tokens --- the shortest inputs across all four tasks. With so few
+real tokens, the pooled representations in both dual pooling views
+are computed over a very sparse key set, providing limited additional
+signal beyond the \texttt{[CLS]} token itself. A second, untested
+possibility is that the head's approximately $4H^2$ additional
+parameters (${\approx}590$K for Small, ${\approx}2.4$M for Large) do
+not fully converge in the 3 epochs allotted to this task; because news
+source and writing style use the same 3-epoch budget for both sizes,
+we did not run a longer-budget variant and cannot separate this from
+the short-input explanation.
+
+\paragraph{Retaining the raw \texttt{[CLS]} vector does not close the gap.}
+Because $\mathbf{f}$ concatenates only the two pooled views, the raw
+\texttt{[CLS]} vector $\mathbf{c}$ never reaches the classifier
+directly, so the dual pooling head cannot reduce to the standard
+\texttt{[CLS]}-linear head and is not a strict generalization of it.
+To test whether this omission accounts for the absence of a gain on
+news source,
+we evaluated a $[\mathbf{c};\tilde{\mathbf{c}};\tilde{\mathbf{T}}]$
+variant that restores $\mathbf{c}$ alongside the two pooled views.
+Reinstating it changes little: across all four tasks and both model
+sizes every difference falls within seed noise (largest
+$|\Delta| = 0.80$ macro-F$_1$ points), and on news source the variant
+moves the score by only $+0.14$ points for HelaBERT-Large and $-0.11$
+points for HelaBERT-Small. The discarded \texttt{[CLS]} vector is
+therefore not what holds the head back on news source, which we
+continue to attribute to the sparse key set and parameter count
+discussed above.
+The two accounts are complementary: restoring $\mathbf{c}$ adds a
+further $H^2$ randomly initialized parameters rather than removing any,
+so it neither shrinks what the head must learn in 3 epochs nor supplies
+more signal to learn it from, and its effect is correspondingly flat.
+Full results are reported in Appendix~\ref{sec:appendix-clsconcat}.
+
+\paragraph{Writing style gains are negligible.}
+Both models show near-zero macro-F$_1$ gains on writing style
+($+0.5$ pp for Small, $+0.0$ pp for Large in the best run; $+0.7$ and
+$+0.0$ pp on average). This task operates at
+performance ceiling ($>$95\% macro-F$_1$), leaving little measurable
+headroom for any architectural improvement.
+
+\paragraph{Summary.}
+Taken together, these results suggest that dual pooling classification
+heads are most beneficial when the task relies on a small number of
+discriminative tokens within moderate-length sequences, and when the
+base model's representational capacity is limited. For very short
+sequences ($\lesssim$8 tokens), near-saturated tasks, or large models
+with strong \texttt{[CLS]} representations, the standard \texttt{[CLS]}-linear
+head remains competitive.
+
+% ================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{HelaBERT vs.\ multilingual and monolingual baselines.}
+HelaBERT-Large surpasses XLM-R-large on news category classification
+despite Sinhala comprising only $\sim$0.15\% of XLM-R's pre-training
+data, confirming that a monolingual model on a focused corpus can
+overcome multilingual capacity dilution. It also outperforms
+SinBERT-Large on all four tasks despite SinBERT using the stronger
+RoBERTa recipe. We attribute this to HelaBERT's substantially larger
+corpus ($\sim$1.1B vs.\ $\sim$192M tokens) and its Sinhala-specific
+SentencePiece Unigram tokenizer, which better handles agglutinative
+morphology than BPE trained on a multilingual vocabulary.
+The only task where HelaBERT-Large trails XLM-R-large is writing
+style ($-$0.7 pp), likely due to XLM-R's cross-lingual exposure to
+diverse document styles providing complementary inductive biases.
+
+\paragraph{When does dual pooling help?}
+The task-level pattern reported in
+Section~\ref{subsec:coattn-results} is consistent with a single
+condition, stated here rather than re-enumerated: the head helps when
+the label depends on a few discriminative tokens that a single
+\texttt{[CLS]} summary compresses away, provided the sequence is long
+enough for a learned salience map to have something to select over and
+the task is far enough from ceiling for that selection to register.
+Sentiment satisfies all three requirements; writing style and news
+source each fail one. Read this way, the head is a targeted remedy for
+a specific failure of \texttt{[CLS]} pooling rather than a general
+improvement to the classification interface, which is why we report
+where it does not help alongside where it does. The framing also
+predicts that span-sensitive tasks of moderate input length ---
+aspect-based sentiment, stance detection, claim verification --- are
+the most promising candidates for the head, and that its benefit
+should be a property of the task rather than of HelaBERT specifically;
+both predictions remain to be tested.
+
+% ================================================================
+\section{Limitations}
+\label{sec:limitations}
+
+Both HelaBERT models are monolingual and do not support cross-lingual
+transfer. The SentencePiece tokenizer requires manual loading via the
+\texttt{sentencepiece} library and is not compatible with the HuggingFace
+\texttt{AutoTokenizer} API out of the box. HelaBERT-Small was pre-trained
+on 256-token windows despite a 512-token positional limit; performance on
+sequences longer than 256 tokens is therefore untested. The web-crawled
+pre-training corpus may retain noise not fully removed by preprocessing
+and skews toward formal written Sinhala, potentially underrepresenting
+dialectal and colloquial registers. The Custom Sinhala Corpus used for pre-training cannot be redistributed due to its proprietary license, limiting full reproduction of the pre-training process from scratch, although this does not affect reproduction of the reported fine-tuning results using the publicly released pre-trained checkpoints. The dual pooling classification head is evaluated only on
+the two HelaBERT backbones, so whether its gains transfer to other
+Sinhala or multilingual encoders remains untested. Finally, downstream evaluation is
+restricted to text classification; sequence labelling, question answering,
+and generative tasks are left to future work.
+
+% ================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented HelaBERT, a family of two BERT-based masked language
+models pre-trained from scratch on Sinhala text. HelaBERT-Large
+achieves state-of-the-art results among monolingual Sinhala models on
+all four evaluated classification tasks, surpassing XLM-R-large on
+news category classification, news source classification and outperforming SinBERT-Large across the board. HelaBERT-Small provides a competitive lightweight
+alternative with substantially fewer parameters.
+
+We proposed and systematically evaluated a dual pooling classification
+head that pools the token sequence twice under a single shared
+\texttt{[CLS]}-conditioned attention map. The head yields consistent
+gains on
+sentiment analysis (+3.9--5.6 macro-F$_1$ points in the best run,
++2.3--4.8 on average over seeds) and a moderate improvement on news
+category classification for HelaBERT-Small (+3.1 points; +2.0 on
+average), while the standard \texttt{[CLS]}-linear head remains
+competitive on short-input and near-saturated tasks.
+
+Both models and the SentencePiece Unigram tokenizer are released
+publicly to support further research in Sinhala NLP. Future work
+includes extending evaluation to sequence labelling and question
+answering tasks, exploring continued pre-training with additional
+Sinhala data, and investigating the dual pooling mechanism in
+combination with larger model architectures.
+
+% ================================================================
+\bibliography{custom}
+ 
+\appendix
+ 
+\section{Pre-training Hyperparameters}
+\label{sec:appendix-hyperparams}
+ 
+Table~\ref{tab:pretrain-config} lists the full set of pre-training
+hyperparameters for HelaBERT-Small and HelaBERT-Large, referenced in
+Section~\ref{subsec:pretraining-config}.
+ 
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Small} & \textbf{Large} \\
+\midrule
+Sequence length             & 256 (stride 128) & 512             \\
+Total training samples      & $\sim$7.4M       & $\sim$4.3M      \\
+Train / validation split    & 90\% / 10\%      & 90\% / 10\%     \\
+MLM probability             & 15\%             & 15\%            \\
+Per-device batch size       & 32               & 256             \\
+Gradient accumulation steps & 8                & 1               \\
+Effective batch size        & 256              & 256             \\
+Learning rate               & $1\times10^{-4}$ & $1\times10^{-4}$\\
+LR scheduler                & Cosine           & Cosine          \\
+Warmup ratio                & 5\%              & 10\%            \\
+Weight decay                & 0.01             & 0.01            \\
+Epochs                      & 2                & 6               \\
+Mixed precision             & FP16             & BF16            \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Pre-training hyperparameters for HelaBERT-Small and HelaBERT-Large.}
+\label{tab:pretrain-config}
+\end{table}
+
+% ================================================================
+\section{Dataset Details}
+\label{sec:appendix-datasets}
+ 
+This appendix reports the per-class label distributions for the four
+fine-tuning datasets summarised in Table~\ref{tab:datasets}
+(Section~\ref{sec:finetuning-datasets}). Access and licensing
+information for each dataset is available at the source links given in
+the footnotes of Section~\ref{sec:finetuning-datasets}.
+ 
+% ----------------------------------------------------------------
+\subsection{News Category Classification}
+\label{subsec:appendix-newscat}
+ 
+Table~\ref{tab:appendix-newscat} reports the per-class train/test split
+for the five news category labels. Label identities in the released
+dataset are numeric (0--4); the original dataset card does not document
+a mapping from these numeric IDs to the five named categories used in
+the main text (\textit{political}, \textit{business},
+\textit{technology}, \textit{sports}, \textit{entertainment}), so we
+report counts by numeric label rather than assume a correspondence.
+ 
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Label} & \textbf{Train} & \textbf{Test} \\
+\midrule
+0     & 418  & 102 \\
+1     & 365  & 91  \\
+2     & 675  & 166 \\
+3     & 797  & 199 \\
+4     & 341  & 82  \\
+\midrule
+Total & 2{,}596 & 640 \\
+\bottomrule
+\end{tabular}
+\caption{Per-label train/test distribution for News Category
+Classification.}
+\label{tab:appendix-newscat}
+\end{table}
+ 
+ 
+% ----------------------------------------------------------------
+\subsection{News Source Classification}
+\label{subsec:appendix-newssource}
+ 
+Table~\ref{tab:appendix-newssource} reports the per-source train/test
+split across the nine news source labels. As with the category
+dataset, source identities are released only as numeric labels
+(0--8); the dataset card does not document a mapping to the underlying
+site names, so we report counts by numeric label.
+ 
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Label} & \textbf{Train} & \textbf{Test} \\
+\midrule
+0     & 2{,}233  & 558  \\
+1     & 1{,}303  & 326  \\
+2     & 2{,}334  & 584  \\
+3     & 1{,}143  & 286  \\
+4     & 2{,}366  & 592  \\
+5     & 2{,}282  & 571  \\
+6     & 2{,}243  & 560  \\
+7     & 2{,}201  & 550  \\
+8     & 2{,}175  & 544  \\
+\midrule
+Total & 18{,}280 & 4{,}571 \\
+\bottomrule
+\end{tabular}
+\caption{Per-label train/test distribution for News Source
+Classification.}
+\label{tab:appendix-newssource}
+\end{table}
+ 
+ 
+% ----------------------------------------------------------------
+\subsection{Sentiment Analysis}
+\label{subsec:appendix-sentiment}
+ 
+Table~\ref{tab:appendix-sentiment} reports the per-class train/test
+split for the three-class sentiment dataset used in this work (see
+Section~\ref{subsec:sentiment-dataset} for discussion of why this
+differs from the four-class dataset used by prior baselines).
+ 
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Label} & \textbf{Train} & \textbf{Test} \\
+\midrule
+Neutral  & 899  & 225 \\
+Positive & 599  & 150 \\
+Negative & 551  & 138 \\
+\midrule
+Total    & 2{,}049 & 513 \\
+\bottomrule
+\end{tabular}
+\caption{Per-label train/test distribution for Sentiment Analysis.}
+\label{tab:appendix-sentiment}
+\end{table}
+ 
+ 
+% ----------------------------------------------------------------
+\subsection{Writing Style Classification}
+\label{subsec:appendix-writingstyle}
+ 
+Table~\ref{tab:appendix-writingstyle} reports the per-style train/test
+split for the four writing style labels.
+ 
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Label} & \textbf{Train} & \textbf{Test} \\
+\midrule
+News     & 3{,}568 & 885 \\
+Academic & 2{,}834 & 701 \\
+Creative & 1{,}919 & 458 \\
+Blog     & 1{,}687 & 418 \\
+\midrule
+Total    & 10{,}008 & 2{,}462 \\
+\bottomrule
+\end{tabular}
+\caption{Per-label train/test distribution for Writing Style
+Classification.}
+\label{tab:appendix-writingstyle}
+\end{table}
+ 
+
+% -------------------------------------------------------------
+\section{Task Difficulty}
+\label{sec:appendix-difficulty}
+
+Table~\ref{tab:appendix-difficulty} groups the four fine-tuning tasks by
+empirical difficulty, measured by macro-F$_1$ across both model sizes with
+and without the dual pooling head. The ordering is stable
+across all four configurations, which suggests it reflects properties of
+the tasks themselves rather than of any particular model or head.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccl}
+\toprule
+& \multicolumn{2}{c}{\textbf{HelaBERT-Large}}
+& \multicolumn{2}{c}{\textbf{HelaBERT-Small}} & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Task} & \textbf{Base} & \textbf{+ DP}
+              & \textbf{Base} & \textbf{+ DP} & \textbf{Difficulty} \\
+\midrule
+Writing Style  & 97.73 & 97.75 & 95.92 & 96.42 & Easiest  \\
+News Category  & 90.38 & 90.50 & 85.97 & 89.02 & Moderate \\
+Sentiment      & 64.60 & 70.22 & 65.34 & 69.27 & Hard     \\
+News Source    & 63.65 & 63.31 & 60.16 & 59.90 & Hardest  \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Macro-F$_1$ by task and model configuration, ordered by empirical
+difficulty. \textbf{+ DP} denotes the dual pooling head.}
+\label{tab:appendix-difficulty}
+\end{table}
+
+Three observations follow. First, the tasks separate into two clear
+regimes: writing style and news category are solved at 86--98 macro-F$_1$,
+while sentiment and news source sit in the 60--70 band regardless of
+model capacity. Second, the benefit of dual pooling is
+concentrated in the middle of this range --- it yields large gains on
+sentiment ($+5.62$ for Large, $+3.93$ for Small) and on news category for
+the smaller model ($+3.05$), but is essentially neutral where the base
+model already saturates (writing style, $\leq +0.50$). Third, news source
+is the only task where the head brings no gain in either configuration
+($-0.34$ for Large, $-0.26$ for Small in the best run; within seed
+noise on average, Table~\ref{tab:coattn_meanstd}), and also the only task where
+scaling from Small to Large buys relatively little ($+3.49$ base). Its
+nine-way label set with no documented site mapping
+(Section~\ref{subsec:appendix-newssource}) may simply admit less
+stylistic signal than the other tasks.
+
+% -------------------------------------------------------------
+\section{Matched Training Budget}
+\label{sec:appendix-budget}
+
+The main experiments use per-size fine-tuning hyperparameters
+(Table~\ref{tab:hyperparams}), so HelaBERT-Small and HelaBERT-Large
+receive different epoch budgets on news category (10 vs.\ 3) and
+sentiment (6 vs.\ 10). To check whether the head-to-head differences
+of Section~\ref{subsec:coattn-results} depend on that budget, we
+re-ran every configuration with a single shared learning rate and
+epoch count per task applied to both sizes
+(Table~\ref{tab:appendix-budget-hp}); the shared setting is the one
+tuned for HelaBERT-Large. News source and writing style already used
+identical settings for both sizes, so those rows are unchanged from
+Table~\ref{tab:coattn_meanstd} and are included for completeness.
+Table~\ref{tab:appendix-budget} reports mean $\pm$ standard deviation
+over the five seeds.
+
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Task} & \textbf{LR} & \textbf{Epochs} \\
+\midrule
+News Category & 3e-5 & 10 \\
+News Source   & 5e-5 & 3  \\
+Sentiment     & 5e-6 & 10 \\
+Writing Style & 1e-5 & 3  \\
+\bottomrule
+\end{tabular}
+\caption{Shared per-task fine-tuning hyperparameters applied to
+\emph{both} model sizes in the matched-budget runs and in the raw
+\texttt{[CLS]} concatenation ablation
+(Appendix~\ref{sec:appendix-clsconcat}). All other settings match
+Section~\ref{sec:training}.}
+\label{tab:appendix-budget-hp}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llccc}
+\toprule
+\textbf{Model} & \textbf{Task} & \textbf{Standard} &
+\textbf{Dual pooling} & \textbf{$\Delta$} \\
+\midrule
+\multirow{4}{*}{Small}
+  & News Category & 87.24 $\pm$ 0.79 & 88.77 $\pm$ 1.10 & $+$1.53 \\
+  & News Source   & 59.68 $\pm$ 0.25 & 60.00 $\pm$ 0.39 & $+$0.32 \\
+  & Sentiment     & 50.00 $\pm$ 3.60 & 48.57 $\pm$ 1.81 & $-$1.43 \\
+  & Writing Style & 95.81 $\pm$ 0.18 & 96.49 $\pm$ 0.21 & $+$0.68 \\
+\midrule
+\multirow{4}{*}{Large}
+  & News Category & 89.42 $\pm$ 1.07 & 89.70 $\pm$ 0.75 & $+$0.28 \\
+  & News Source   & 61.99 $\pm$ 0.12 & 62.03 $\pm$ 0.54 & $+$0.04 \\
+  & Sentiment     & 61.68 $\pm$ 1.31 & 66.45 $\pm$ 1.62 & $+$4.77 \\
+  & Writing Style & 97.45 $\pm$ 0.24 & 97.49 $\pm$ 0.17 & $+$0.04 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Standard vs.\ dual pooling head under the shared
+hyperparameters of Table~\ref{tab:appendix-budget-hp}: macro-F$_1$
+(\%, mean $\pm$ s.d.\ over 5 seeds). $\Delta$ = dual pooling $-$
+standard.}
+\label{tab:appendix-budget}
+\end{table}
+
+Two observations follow. First, on news category the ordering of
+gains is preserved under a matched 10-epoch budget: the head helps
+HelaBERT-Small ($+1.53$) more than HelaBERT-Large ($+0.28$), and the
+extra epochs lift HelaBERT-Large's standard and dual pooling heads by
+$+1.01$ and $+0.75$ respectively relative to
+Table~\ref{tab:coattn_meanstd}, i.e.\ by a similar amount. The
+small-model advantage on this task is therefore not an artefact of
+HelaBERT-Large's shorter budget. Second, the shared sentiment learning
+rate of $5\times10^{-6}$ is a poor fit for HelaBERT-Small (its
+tuned value is $3\times10^{-5}$): the standard head drops by more
+than 15 points and the dual pooling difference collapses to within
+seed noise. This run therefore cannot adjudicate between the width
+and budget explanations for the larger sentiment gain of
+HelaBERT-Large discussed in Section~\ref{subsec:coattn-results}; a
+sweep that matches epochs while keeping each size's own learning rate
+is left to future work.
+
+% -------------------------------------------------------------
+\section{Raw \texttt{[CLS]} Concatenation Ablation}
+\label{sec:appendix-clsconcat}
+
+The dual pooling head of Section~\ref{sec:coattn} builds its classifier
+input from the two pooled views alone,
+$\mathbf{f} = [\mathrm{LN}(\tilde{\mathbf{c}});\,
+\mathrm{LN}(\tilde{\mathbf{T}})]$, so the raw \texttt{[CLS]} vector
+$\mathbf{c}$ is never passed to the classifier and the head cannot
+reduce to the standard \texttt{[CLS]}-linear baseline.
+Table~\ref{tab:appendix-clsconcat} compares this default against a
+$[\mathbf{c};\tilde{\mathbf{c}};\tilde{\mathbf{T}}]$ variant in which
+$\mathbf{c}$ is layer-normalized and concatenated alongside the two
+pooled views, widening the first MLP layer from $2H \to H$ to
+$3H \to H$.
+
+Reinstating $\mathbf{c}$ leaves performance essentially unchanged. The
+largest shift in either direction is 0.80 macro-F$_1$ points, and every
+one of the eight differences is smaller than or comparable to the
+seed-to-seed standard deviation of the corresponding configuration. On
+news source --- the one task where the dual pooling head trails the
+standard head --- the variant moves the score by $+0.14$ points for
+HelaBERT-Large and $-0.11$ points for HelaBERT-Small. The absence of
+the raw \texttt{[CLS]} vector therefore does not explain that
+regression.
+
+One difference from the main text should be noted when reading the
+absolute values: to keep the two model sizes directly comparable, both
+HelaBERT-Small and HelaBERT-Large
+were fine-tuned with the single shared per-task hyperparameter
+setting of Appendix~\ref{sec:appendix-budget}
+(Table~\ref{tab:appendix-budget-hp}) rather than the size-specific
+settings of Table~\ref{tab:hyperparams}; the \textbf{Default} column
+is accordingly identical to the dual pooling column of
+Table~\ref{tab:appendix-budget}. HelaBERT-Small is the more
+affected of the two: its sentiment scores in particular fall well below
+the tuned figures of Table~\ref{tab:coattn_meanstd}, because the
+shared setting adopts the learning rate tuned for HelaBERT-Large
+($5\times10^{-6}$) rather than the $3\times10^{-5}$ used for
+HelaBERT-Small in the main experiments. Absolute values are thus not
+comparable across tables; only the within-row difference between the
+two variants is.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llccc}
+\toprule
+\textbf{Model} & \textbf{Task} & \textbf{Default} &
+\textbf{$+\,\mathbf{c}$} & \textbf{$\Delta$} \\
+\midrule
+\multirow{4}{*}{Small}
+  & News Category & 88.77 $\pm$ 1.10 & 87.97 $\pm$ 0.61 & $-$0.80 \\
+  & News Source   & 60.00 $\pm$ 0.39 & 59.89 $\pm$ 0.66 & $-$0.11 \\
+  & Sentiment     & 48.57 $\pm$ 1.81 & 49.37 $\pm$ 0.64 & $+$0.80 \\
+  & Writing Style & 96.49 $\pm$ 0.21 & 96.42 $\pm$ 0.13 & $-$0.07 \\
+\midrule
+\multirow{4}{*}{Large}
+  & News Category & 89.70 $\pm$ 0.75 & 89.43 $\pm$ 0.78 & $-$0.27 \\
+  & News Source   & 62.03 $\pm$ 0.54 & 62.17 $\pm$ 0.20 & $+$0.14 \\
+  & Sentiment     & 66.45 $\pm$ 1.62 & 66.37 $\pm$ 1.92 & $-$0.08 \\
+  & Writing Style & 97.49 $\pm$ 0.17 & 97.49 $\pm$ 0.19 & $+$0.00 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Macro-F$_1$ (\%, mean $\pm$ s.d.\ over 5 seeds) for the dual
+pooling head with and without the raw \texttt{[CLS]} vector in the
+classifier input. \textbf{Default} =
+$[\tilde{\mathbf{c}};\tilde{\mathbf{T}}]$;
+$+\,\mathbf{c}$ = $[\mathbf{c};\tilde{\mathbf{c}};\tilde{\mathbf{T}}]$;
+$\Delta$ = $(+\,\mathbf{c})$ $-$ Default. Both model sizes use the
+shared hyperparameters of Table~\ref{tab:appendix-budget-hp}, so
+absolute values are not comparable to
+Tables~\ref{tab:coattn_all}--\ref{tab:coattn_perclass}.}
+\label{tab:appendix-clsconcat}
+\end{table}
+% -------------------------------------------------------------
+\section{GPT-4o-mini Few-Shot Baseline}
+\label{sec:appendix-gpt}
+
+Because the four-class sentiment dataset used by every baseline in
+Table~\ref{tab:comparison} is no longer available, no prior model had
+been scored on the three-class test set we use. Fine-tuning every
+baseline encoder on the new dataset was outside our compute budget, so
+we instead provide one directly comparable reference point: a
+few-shot GPT-4o-mini baseline evaluated on the identical 513-example
+test partition (Table~\ref{tab:appendix-sentiment}). This appendix
+records the setup behind the GPT-4o-mini row of
+Table~\ref{tab:coattn_sentiment}. The script is released with the
+fine-tuning code (\texttt{baselines/gpt\_sentiment\_baseline.py}).
+
+\paragraph{Setup.}
+\begin{itemize}
+  \item \textbf{Model:} \texttt{gpt-4o-mini} via the OpenAI Chat
+        Completions API, temperature~0, single run.
+  \item \textbf{Few-shot exemplars:} $k{=}3$ examples per class
+        (9 shots in total), sampled from the training partition with
+        seed~42 and presented in shuffled order as alternating
+        user/assistant turns before the query.
+  \item \textbf{Constrained output:} the response format is a strict
+        JSON schema with a single field \texttt{label} restricted to
+        the enumeration \{\textsc{negative}, \textsc{neutral},
+        \textsc{positive}\}, so the model cannot emit an invalid
+        label. All 513 calls returned a valid label; no fallback
+        predictions were needed.
+  \item \textbf{Input:} the dataset consists of reader comments on
+        Sinhala news articles. Each query shows the article title, the
+        article body truncated to 2,000 characters, and the comment to
+        be classified, in the format
+        \texttt{ARTICLE TITLE: \ldots / ARTICLE BODY: \ldots /
+        COMMENT: \ldots}. Note that the HelaBERT models in
+        Table~\ref{tab:coattn_sentiment} are fine-tuned on the
+        comment text alone; the LLM baseline therefore receives
+        strictly more context than the encoders it is compared
+        against.
+\end{itemize}
+
+\paragraph{System prompt.}
+The system prompt below is reproduced verbatim (line breaks adjusted
+for typesetting).
+\begin{small}
+\begin{verbatim}
+You are a sentiment annotator for a
+Sinhala news-comment dataset. You will
+be shown a news article (title + body,
+may be in Sinhala) and a reader COMMENT
+responding to that article. Classify
+the sentiment the COMMENT expresses
+using exactly one of these three
+labels:
+
+- POSITIVE: the comment expresses
+  approval, praise, support, or a
+  positive reaction.
+- NEGATIVE: the comment expresses
+  criticism, anger, disapproval, or a
+  negative reaction.
+- NEUTRAL: the comment is factual,
+  ambiguous, sarcastic-but-unclear, or
+  has no clear positive/negative
+  stance.
+
+Judge the comment's own sentiment, not
+the sentiment of the article. Respond
+with JSON only, matching the given
+schema.
+\end{verbatim}
+\end{small}
+
+\paragraph{Per-class results.}
+Table~\ref{tab:appendix-gpt-perclass} gives the per-class breakdown.
+GPT-4o-mini's weak point is \textsc{neutral} recall (33\%): 130 of
+the 225 neutral comments are predicted as \textsc{negative}. This is
+the class on which the dual pooling head produces its largest
+improvement for HelaBERT-Large (Table~\ref{tab:coattn_perclass}),
+suggesting that the ``no clear stance'' boundary is where a
+fine-tuned classifier has the most to gain over a prompted LLM.
+
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lcccr}
+\toprule
+\textbf{Class} & \textbf{P} & \textbf{R} & \textbf{F$_1$} & \textbf{N} \\
+\midrule
+Negative & 46.18 & 87.68 & 60.50 & 138 \\
+Neutral  & 70.09 & 33.33 & 45.18 & 225 \\
+Positive & 85.42 & 82.00 & 83.67 & 150 \\
+\midrule
+Macro avg. & 67.23 & 67.67 & 63.12 & 513 \\
+\bottomrule
+\end{tabular}
+\caption{GPT-4o-mini per-class precision (P), recall (R) and F$_1$
+(\%) on the sentiment test partition. Confusion matrix (rows = gold,
+columns = predicted; order Neg./Neu./Pos.):
+Neg.\ 121/16/1, Neu.\ 130/75/20, Pos.\ 11/16/123.}
+\label{tab:appendix-gpt-perclass}
+\end{table}
+
+\end{document}
