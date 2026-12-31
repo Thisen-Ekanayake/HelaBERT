@@ -621,9 +621,13 @@ estimates cover the graphics card only.
 \section{Fine-tuning Datasets}
 \label{sec:finetuning-datasets}
 
-We fine-tune and evaluate both HelaBERT models on four Sinhala text
+We fine-tune and evaluate the HelaBERT models on four Sinhala text
 classification tasks, following the methodologies used by
-\citet{dhananjaya-etal-2022-bertifying} to enable direct comparison.
+\citet{dhananjaya-etal-2022-bertifying} to enable direct comparison. The models of the
+second generation are evaluated on Sinhala-GLUE
+\cite{ranasinghe-etal-2025-sinhala} as well (Section~\ref{subsec:glue-data}). It adds
+what the four tasks lack: pairs of texts, a similarity score, and labels for single
+words.
 
 % ----------------------------------------------------------------
 \subsection{News Category Classification}
@@ -688,6 +692,72 @@ Writing Style  & 4 & 10,008 & 2,462 & 182.6 \\
 computed over the training split.}
 \label{tab:datasets}
 \end{table}
+
+\paragraph{Versions used for the second generation.}
+While we prepared the new experiments we found that our file of the News Source dataset
+was incomplete. An error in reading the original file had dropped every headline with a
+comma (779) or a quotation mark (133), and one more. The repaired file has 23{,}764
+headlines instead of 22{,}851; no other headline and no label changed. Our first scripts
+also skipped the test texts of News Category and Writing Style that have fewer than three
+words, which are 10 and 41 texts. The experiments with the second generation use the
+repaired file and all texts, so that a training part has 2{,}596, 19{,}011, 2{,}049, and
+10{,}008 texts for News Category, News Source, Sentiment, and Writing Style, and a test part
+650, 4{,}753, 513, and 2{,}503. Results of the two generations on these tasks are
+therefore close to comparable, but not strictly so.
+
+% ----------------------------------------------------------------
+\subsection{Sinhala-GLUE}
+\label{subsec:glue-data}
+
+Sinhala-GLUE \cite{ranasinghe-etal-2025-sinhala} is a benchmark of six tasks for Sinhala
+encoders (Table~\ref{tab:glue-data}).
+
+\begin{itemize}
+  \item \textbf{Sentiment Analysis (SA)}: the sentiment of a reader's comment on a news
+        article, given together with the article \cite{10.1145/3445035}. The dataset of
+        Section~\ref{subsec:sentiment-dataset} comes from the same collection: 97\% of its
+        comments also occur in SA. It is smaller and contains the comments only, so results
+        on the two are related but not equal.
+  \item \textbf{Offensive Language Detection (OLD)}: whether a tweet is offensive
+        \cite{ranasinghe-etal-2024-sold}.
+  \item \textbf{News Headline Prediction (NHP)}: whether a headline belongs to an article.
+        The articles come from NSINA \cite{hettiarachchi-etal-2024-nsina}; wrong headlines
+        were chosen such that they share many words with the article.
+  \item \textbf{Semantic Textual Similarity (STS)}: how similar the meaning of two sentences
+        is, on a scale from 0 to 1. The sentences were translated from the English dataset
+        SICK \cite{marelli-etal-2014-sick} and annotated again
+        \cite{kadupitiya-etal-2016-sinhala}.
+  \item \textbf{Named Entity Recognition (NER)}: persons, organisations, and locations in
+        news \cite{manamini-etal-2016-ananya}.
+  \item \textbf{Offensive Token Detection (OTD)}: which words make a tweet offensive
+        \cite{ranasinghe-etal-2024-sold}.
+\end{itemize}
+
+\noindent We use the released training and test files and leave out rows with a missing
+field, as the benchmark's code does. In SA and NHP, whose articles are long, 18\% and 19\% of the inputs exceed the 512 tokens that an
+encoder can read; the end of the article is then cut off.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lllrrrrrl}
+\toprule
+\textbf{Task} & \textbf{Input} & \textbf{Output} & \textbf{Train} & \textbf{Test} & \textbf{Avg.\ W} & \textbf{Avg.\ T} & \textbf{$>$512 (\%)} & \textbf{Metric} \\
+\midrule
+Sentiment Analysis (SA) & news comment, article & 3 classes & 7{,}024 & 1{,}724 & 280.9 & 373.3 & 17.6 & macro F$_1$ \\
+Offensive Language Detection (OLD) & tweet & 2 classes & 7{,}500 & 2{,}500 & 19.7 & 34.8 & 0.0 & macro F$_1$ \\
+News Headline Prediction (NHP) & headline, article & 2 classes & 7{,}865 & 1{,}967 & 346.4 & 451.6 & 18.7 & macro F$_1$ \\
+Semantic Textual Similarity (STS) & two sentences & score, 0--1 & 3{,}997 & 999 & 14.4 & 20.7 & 0.0 & Spearman's $\rho$ \\
+\midrule
+Named Entity Recognition (NER) & words of a sentence & 4 tags & 4{,}003 & 1{,}001 & 21.5 & 28.1 & 0.0 & macro F$_1$ \\
+Offensive Token Detection (OTD) & words of a tweet & 2 tags & 7{,}500 & 2{,}500 & 23.5 & 37.8 & 0.0 & macro F$_1$ \\
+\bottomrule
+\end{tabular}%
+}
+\caption{The six tasks of Sinhala-GLUE \cite{ranasinghe-etal-2025-sinhala} as we use them. Avg.\ W and Avg.\ T: words and tokens per input in the training part, with the tokenizer of the second generation; $>$512: inputs that are cut off because they are longer than the encoder allows.}
+\label{tab:glue-data}
+\end{table*}
 
 % ================================================================
 \section{Fine-tuning Methodology}
@@ -1602,6 +1672,34 @@ Total & 18{,}280 & 4{,}571 \\
 \caption{Per-label train/test distribution for News Source
 Classification.}
 \label{tab:appendix-newssource}
+\end{table}
+
+Table~\ref{tab:appendix-newssource-repaired} compares the labels of this file with those
+of the repaired file that the second generation uses (Section~\ref{sec:finetuning-datasets}).
+Every label gains texts, between 22 and 250.
+
+\begin{table}[!htbp]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Label} & \textbf{First file} & \textbf{Repaired file} & \textbf{Added} \\
+\midrule
+0 & 2{,}791 & 2{,}859 & 68 \\
+1 & 1{,}629 & 1{,}651 & 22 \\
+2 & 2{,}918 & 2{,}966 & 48 \\
+3 & 1{,}429 & 1{,}516 & 87 \\
+4 & 2{,}958 & 2{,}987 & 29 \\
+5 & 2{,}853 & 2{,}939 & 86 \\
+6 & 2{,}803 & 2{,}930 & 127 \\
+7 & 2{,}751 & 2{,}947 & 196 \\
+8 & 2{,}719 & 2{,}969 & 250 \\
+\midrule
+Total & 22{,}851 & 23{,}764 & 913 \\
+\bottomrule
+\end{tabular}
+\caption{Texts per label in the two versions of the News Source dataset, training and test part together.}
+\label{tab:appendix-newssource-repaired}
 \end{table}
  
  
