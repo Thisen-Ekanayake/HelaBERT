@@ -1152,7 +1152,9 @@ pooled views are monotone transforms of the same scores; the head is
 therefore a dual pooling scheme over a shared attention map rather
 than bidirectional co-attention between two distinct inputs. We apply
 this head to all four tasks on both HelaBERT-Small and
-HelaBERT-Large.
+HelaBERT-Large, and in Section~\ref{subsec:coattn-v2} to the second
+generation. Where we compare it with later versions, we call it the
+\textbf{first dual pooling head}.
 
 % ----------------------------------------------------------------
 \subsection{Dual Pooling Architecture}
@@ -1578,6 +1580,67 @@ base model's representational capacity is limited. For very short
 sequences ($\lesssim$8 tokens), near-saturated tasks, or large models
 with strong \texttt{[CLS]} representations, the standard \texttt{[CLS]}-linear
 head remains competitive.
+
+% ----------------------------------------------------------------
+\subsection{The Same Head on the Second Generation}
+\label{subsec:coattn-v2}
+
+Does the gain carry over to the new encoders? We trained the same head on \hbSmall and
+\hbBase, on the first four tasks and on the sentence-level tasks of Sinhala-GLUE
+(Table~\ref{tab:coattn-v2}). The runs on Sinhala-GLUE use our own trainer, which follows
+the protocol of the benchmark but gives every run its own random start. A run that never
+leaves the level of a constant prediction, or breaks down on STS, is repeated on the same
+split with another random start, by the same rule for every head.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrrrr}
+\toprule
+& \multicolumn{5}{c}{\textbf{\hbSmall}} & \multicolumn{5}{c}{\textbf{\hbBase}} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+\textbf{First four tasks} & Cat. & Source & Senti. & Style & Mean & Cat. & Source & Senti. & Style & Mean \\
+\midrule
+Standard & 88.57 & 62.65 & 68.79 & 97.40 & 79.35 & 91.00 & 64.65 & 70.55 & 98.39 & 81.15 \\
+First dual pooling & 88.03 & 62.73 & 69.53 & 97.43 & 79.43 & 91.36 & 64.66 & 70.89 & 98.24 & 81.29 \\
+$\Delta$ to standard & $-0.54$ & $+0.08$ & $+0.74$ & $+0.03$ & $+0.08$ & $+0.36$ & $+0.01$ & $+0.35$ & $-0.15$ & $+0.14$ \\
+\midrule
+\textbf{Sinhala-GLUE} & SA & OLD & NHP & STS & Mean & SA & OLD & NHP & STS & Mean \\
+\midrule
+Standard & 68.81 & 82.73 & 71.58 & 63.31 & 71.61 & 72.57 & 83.86 & 74.66 & 69.88 & 75.24 \\
+Default & 69.22 & 82.76 & 71.65 & 66.69 & 72.58 & 72.81 & 83.91 & 74.98 & 73.54 & 76.31 \\
+First dual pooling & 68.49 & 82.81 & 70.77 & 68.03 & 72.53 & 72.36 & 84.03 & 74.42 & 76.26 & 76.77 \\
+$\Delta$ to standard & $-0.33$ & $+0.08$ & $-0.81$ & $+4.73$ & $+0.92^{*}$ & $-0.21$ & $+0.17$ & $-0.25$ & $+6.38$ & $+1.52^{*}$ \\
+$\Delta$ to default & $-0.73$ & $+0.05$ & $-0.88$ & $+1.34$ & $-0.05$ & $-0.44$ & $+0.12$ & $-0.56$ & $+2.71$ & $+0.46$ \\
+\bottomrule
+\end{tabular}%
+}
+\caption{The first dual pooling head on the second generation. Top: macro-F$_1$ (\%) on the first four tasks, mean over five seeds. Bottom: test scores on the sentence-level tasks of Sinhala-GLUE (\%), mean over ten runs with \hbSmall and twenty with \hbBase. $^{*}$: the average difference is significant ($p<0.05$) both over the runs and over the test texts.}
+\label{tab:coattn-v2}
+\end{table*}
+
+\paragraph{The first four tasks.}
+Here the gain does not carry over. With both encoders the two heads are level: the dual
+pooling head is 0.08 and 0.14 points ahead on average, against 1.32 and 1.35 points in the
+first generation (Table~\ref{tab:coattn_meanstd}). Sentiment, which had gained most, moves by
+only 0.74 and 0.35 points, and none of the eight differences is significant. The new encoders
+do not need this head to do well: with the standard head alone they are better on every task
+than the encoders of the first generation with the dual pooling head. The protocols differ,
+though (Section~\ref{subsec:finetune-v2}): the new runs have more training texts and always
+run to the last epoch, which may favour the standard head.
+
+\paragraph{Sinhala-GLUE.}
+On these tasks the head is ahead of the standard head, by 0.9 points on average with \hbSmall
+and by 1.5 points with \hbBase, both significant. The whole lead comes from STS ($+4.7$ and
+$+6.4$). Without STS the head is 0.35 and 0.09 points behind, which is not significant. Nor is
+the lead specific to pooling. The default head reads only \texttt{[CLS]} and reaches the same
+average ($-0.05$ and $+0.46$ points for the dual pooling head, neither significant).
+
+\paragraph{What follows from this.}
+On better encoders, the first dual pooling head is no better than a head that never looks at
+the other tokens. This leaves two possibilities: the pooled views contain nothing new, or they
+do and the head fails to use it.
 
 % ================================================================
 \section{Discussion}
