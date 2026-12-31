@@ -1534,13 +1534,17 @@ task. News source headlines average only $\sim$8
 tokens --- the shortest inputs across all four tasks. With so few
 real tokens, the pooled representations in both dual pooling views
 are computed over a very sparse key set, providing limited additional
-signal beyond the \texttt{[CLS]} token itself. A second, untested
+signal beyond the \texttt{[CLS]} token itself. A second
 possibility is that the head's approximately $4H^2$ additional
 parameters (${\approx}590$K for Small, ${\approx}2.4$M for Large) do
 not fully converge in the 3 epochs allotted to this task; because news
 source and writing style use the same 3-epoch budget for both sizes,
 we did not run a longer-budget variant and cannot separate this from
-the short-input explanation.
+the short-input explanation. For the second generation we measured how far the
+parameters of a head move, and the answer goes further: at the usual learning
+rates neither this head nor the standard one moves far from its random start on
+any of the tasks we looked at, even after five epochs
+(Section~\ref{subsec:dp-diagnosis}).
 
 \paragraph{Retaining the raw \texttt{[CLS]} vector does not close the gap.}
 Because $\mathbf{f}$ concatenates only the two pooled views, the raw
