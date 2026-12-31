@@ -2233,6 +2233,257 @@ first head, both significant. The 0.4 points over the default head are not: $p <
 the runs, but $0.06$ over the test rows. All averages over both encoders in this paragraph
 that we call significant stay so when test rows that share a text are drawn together.
 
+% ----------------------------------------------------------------
+\subsection{How Much Training Is Needed}
+\label{subsec:dp-training}
+
+Section~\ref{subsec:dp-diagnosis} predicts that the start of a head counts most where
+training is short or labelled data are few, and least where the encoder has time to adapt to
+any head. We test this in four ways: with one epoch instead of all, with few training rows,
+with other learning rates and longer training, and with the settings of the benchmark's
+released models.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{One epoch} & \multicolumn{5}{c}{All epochs} \\
+\cmidrule(lr){2-6}\cmidrule(l){7-11}
+Task & Std. & First & Ours & $\Delta$ Std. & $\Delta$ First & Std. & First & Ours & $\Delta$ Std. & $\Delta$ First \\
+\midrule
+\multicolumn{11}{@{}l}{\emph{\hbSmall}} \\
+News category & 73.07 & 68.38 & \textbf{87.18} & ${+}14.11^{*}$ & ${+}18.80^{*}$ & 88.57 & 88.03 & \textbf{89.45} & ${+}0.87$ & ${+}1.42$ \\
+News source & 58.36 & 58.17 & \textbf{61.06} & ${+}2.70^{*}$ & ${+}2.89^{*}$ & 62.65 & 62.73 & \textbf{63.32} & ${+}0.67$ & ${+}0.59$ \\
+Sentiment & 62.82 & 58.52 & \textbf{68.85} & ${+}6.03$ & ${+}10.33^{*}$ & 68.79 & \textbf{69.53} & 68.63 & ${-}0.16$ & ${-}0.90$ \\
+Writing style & 95.89 & 96.08 & \textbf{98.02} & ${+}2.13^{*}$ & ${+}1.95^{*}$ & 97.40 & 97.43 & \textbf{98.41} & ${+}1.01^{*}$ & ${+}0.98$ \\
+mean & 72.54 & 70.29 & \textbf{78.78} & ${+}6.24^{*}$ & ${+}8.49^{*}$ & 79.35 & 79.43 & \textbf{79.95} & ${+}0.60^{*}$ & ${+}0.52$ \\
+\midrule
+\multicolumn{11}{@{}l}{\emph{\hbBase}} \\
+News category & 87.45 & 87.97 & \textbf{89.83} & ${+}2.37$ & ${+}1.85$ & 91.00 & 91.36 & \textbf{91.45} & ${+}0.46$ & ${+}0.09$ \\
+News source & 50.38$^{\dagger}$ & \textbf{62.22} & 51.16$^{\dagger}$ & ${+}0.79$ & ${-}11.05$ & 64.65 & 64.66 & \textbf{65.09} & ${+}0.44$ & ${+}0.43$ \\
+Sentiment & 44.89 & 46.28 & \textbf{67.35} & ${+}22.46^{*}$ & ${+}21.08^{*}$ & 70.55 & 70.89 & \textbf{70.95} & ${+}0.40$ & ${+}0.05$ \\
+Writing style & 97.85 & 97.80 & \textbf{98.52} & ${+}0.67^{*}$ & ${+}0.72$ & 98.39 & 98.24 & \textbf{98.67} & ${+}0.28$ & ${+}0.43$ \\
+mean & 70.14$^{\dagger}$ & 73.57 & \textbf{76.72}$^{\dagger}$ & ${+}6.57^{*}$ & ${+}3.15$ & 81.15 & 81.29 & \textbf{81.54} & ${+}0.39$ & ${+}0.25$ \\
+\bottomrule
+\end{tabular}
+\caption{Four single-text tasks with the hyperparameters of Table~\ref{tab:hyperparams},
+after one epoch of fine-tuning and after all epochs: test macro-F$_1$ ($\times 100$) of the
+last epoch, means over five random splits. \emph{First}: the first dual pooling head
+(Section~\ref{sec:coattn}). $^{*}$: $p < 0.05$ in a $t$-test corrected for overlapping
+training sets \citep{nadeau-bengio-2003-inference}, for single tasks after Holm's correction
+over all eight. $^{\dagger}$: one of the five runs ended with the same class for every test
+text.}
+\label{tab:dp-paper}
+\end{table*}
+
+\begin{figure*}[!htbp]
+\centering
+\begin{tikzpicture}
+\definecolor{dpV3}{HTML}{257DE0}
+\definecolor{dpA}{HTML}{F47230}
+\definecolor{dpV1}{HTML}{00B894}
+\begin{groupplot}[group style={group size=4 by 1, horizontal sep=0.9cm}, scale only axis, width=3.00cm, height=2.7cm,
+  axis line style={black!25}, axis x line*=bottom, axis y line*=left, tick style={black!25}, ticklabel style={font=\scriptsize, black!65},
+  title style={font=\small, yshift=-3pt}, xlabel={epoch}, xlabel style={font=\scriptsize, black!65, yshift=3pt}, ymajorgrids, grid style={black!9},
+  every axis plot/.append style={line width=1pt, line join=round},
+  legend style={draw=none, fill=none, font=\small, legend columns=-1, reverse legend, /tikz/every even column/.append style={column sep=0.5cm}}]
+\nextgroupplot[title={\strut News category}, xmin=-0.02*10, xmax=1.02*10, xtick={0,2,4,6,8,10}, ymin=70, ymax=90, ytick distance=5, ylabel={test macro-F$_1$}, ylabel style={font=\scriptsize, black!65, yshift=-4pt}, legend to name=dpcurves]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,73.64) (2,83.82) (3,85.91) (4,86.31) (5,86.90) (6,87.48) (7,87.58) (8,87.61) (9,87.87) (10,88.03)}; \addlegendentry{first dual pooling head}
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,76.70) (2,84.42) (3,86.67) (4,86.87) (5,87.50) (6,87.73) (7,87.65) (8,87.91) (9,88.25) (10,88.57)}; \addlegendentry{standard head}
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,87.32) (1,86.72) (2,87.92) (3,88.66) (4,88.38) (5,88.66) (6,89.05) (7,89.02) (8,89.11) (9,89.35) (10,89.45)}; \addlegendentry{solved dual pooling head (ours)}
+\nextgroupplot[title={\strut News source}, xmin=-0.02*3, xmax=1.02*3, xtick={0,1,2,3}, ymin=56, ymax=64, ytick distance=2]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,57.67) (2,61.53) (3,62.73)};
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,57.64) (2,61.36) (3,62.65)};
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,57.60) (1,59.33) (2,62.16) (3,63.32)};
+\nextgroupplot[title={\strut Sentiment}, xmin=-0.02*6, xmax=1.02*6, xtick={0,1,2,3,4,5,6}, ymin=55, ymax=70, ytick distance=5]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,59.41) (2,66.66) (3,67.86) (4,67.75) (5,69.35) (6,69.53)};
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,62.52) (2,66.99) (3,68.33) (4,68.29) (5,68.34) (6,68.79)};
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,65.45) (1,66.36) (2,68.67) (3,68.43) (4,68.21) (5,68.96) (6,68.63)};
+\nextgroupplot[title={\strut Writing style}, xmin=-0.02*3, xmax=1.02*3, xtick={0,1,2,3}, ymin=96.5, ymax=98.5, ytick distance=0.5]
+\addplot[dpV1, mark=triangle*, mark size=2.1pt, mark options={fill=dpV1, draw=white, line width=0.35pt}] coordinates {(1,96.82) (2,97.19) (3,97.43)};
+\addplot[dpA, mark=square*, mark size=1.5pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(1,96.54) (2,97.03) (3,97.40)};
+\addplot[dpV3, mark=*, mark size=1.5pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(0,97.79) (1,98.11) (2,98.30) (3,98.41)};
+\end{groupplot}
+\path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpcurves}} (group c4r1.north east);
+\end{tikzpicture}
+\caption{Test macro-F$_1$ after every epoch of fine-tuning \hbSmall (means over five splits;
+the vertical axes differ). At epoch 0 our head is solved while the encoder is still as
+pre-trained; the other heads start at random values and have no such point.}
+\label{fig:dp-curves}
+\end{figure*}
+
+\paragraph{One epoch and all epochs.}
+Table~\ref{tab:dp-paper} and Figure~\ref{fig:dp-curves} show four single-text tasks: news
+category (2{,}596 training rows), news source (19{,}011), sentiment (2{,}049) and writing
+style (10{,}008). The hyperparameters are those of Table~\ref{tab:hyperparams}. On \hbSmall,
+solving the head on the pre-trained encoder alone, without a step of gradient descent,
+already gives 87.3, 57.6, 65.4 and 97.8. After one epoch of fine-tuning our head is ahead of
+the standard head on every task, by 6.2 points on average, and of the first dual pooling
+head by 8.5; a standard head with 50 times the learning rate is still 3.5 points behind.
+After all epochs the heads are close together, as Section~\ref{subsec:dp-diagnosis} predicts
+for tasks with enough data and steps: the average lead over the standard head is 0.6 points
+($p = 0.03$), and only writing style remains significant on its own ($+1.0$). Against a
+standard head with 50 times the learning rate the average lead after all epochs is not
+significant ($+0.2$). One epoch with our head does not replace full training either: it
+stays 0.6 points below the standard head after all epochs.
+
+\hbBase shows the same picture. After one epoch our head is 6.6 points ahead of the standard
+head on average ($p = 0.001$), mostly on sentiment, where the learning rate of
+$5\cdot10^{-6}$ leaves the trained heads close to their start; after all epochs all heads
+are level ($+0.4$, $p = 0.15$). At the learning rate of news source, $5\cdot10^{-5}$,
+\hbBase is not stable: 4 of 30 one-epoch runs ended with a single class for all test texts,
+once each with the standard head, the two faster heads and ours. We count these runs like
+all others.
+
+\paragraph{Few training rows.}
+Labelled Sinhala data are scarce, so we asked, before any of these runs, whether the lead
+grows when there are fewer labelled rows (Table~\ref{tab:dp-few}). It does: over the
+standard head it is 3.6 points with all rows (Table~\ref{tab:dp-seeds}), 5.8 with 1{,}000
+and 9.9 with 250; without STS it is 0.9, 4.4 and 7.4. The default head does no better here
+than the standard one. The lead comes from the pooled views. A standard head that starts at
+the best constant prediction gains one point over the usual one, and ours is still 8.9 and
+4.8 points ahead of it. The gap is widest on pairs of texts: with 250 rows the other heads
+stay near chance on NHP (50 to 53, two classes), while ours reaches 62.4. The same head
+trained from the best constant prediction is level or slightly better (0.8 points with 250
+rows, $p = 0.06$, and 0.4 with 1{,}000, $p = 0.05$), as Eq.~\eqref{eq:dp-implied} predicts
+for runs of 500 steps.
+
+\begin{table*}[!htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lrrrrrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{7}{c}{250 training rows} & \multicolumn{7}{c}{1{,}000 training rows} \\
+\cmidrule(lr){2-8}\cmidrule(l){9-15}
+Task & Std. & Def. & Const. & Ours & $\Delta$ Std. & $\Delta$ Def. & $\Delta$ Const. & Std. & Def. & Const. & Ours & $\Delta$ Std. & $\Delta$ Def. & $\Delta$ Const. \\
+\midrule
+SA & 54.87 & 56.43 & 56.69 & \textbf{62.39} & ${+}7.52^{*}$ & ${+}5.96^{*}$ & ${+}5.71$ & 63.89 & 63.70 & 64.57 & \textbf{65.93} & ${+}2.04$ & ${+}2.23^{*}$ & ${+}1.37$ \\
+OLD & 69.84 & 71.57 & 72.49 & \textbf{75.06} & ${+}5.22^{*}$ & ${+}3.49^{*}$ & ${+}2.57^{*}$ & 77.03 & 78.22 & 79.15 & \textbf{79.44} & ${+}2.42^{*}$ & ${+}1.23^{*}$ & ${+}0.29$ \\
+NHP & 52.81 & 49.89 & 51.77 & \textbf{62.35} & ${+}9.54^{*}$ & ${+}12.46^{*}$ & ${+}10.58^{*}$ & 60.49 & 54.18 & 58.63 & \textbf{69.12} & ${+}8.63^{*}$ & ${+}14.94^{*}$ & ${+}10.49$ \\
+STS & 44.04 & 42.45 & 44.41 & \textbf{61.19} & ${+}17.15^{*}$ & ${+}18.74^{*}$ & ${+}16.78^{*}$ & 59.57 & 61.77 & 62.52 & \textbf{69.62} & ${+}10.05^{*}$ & ${+}7.85^{*}$ & ${+}7.10^{*}$ \\
+\midrule
+mean & 55.39 & 55.09 & 56.34 & \textbf{65.25} & ${+}9.86^{*}$ & ${+}10.16^{*}$ & ${+}8.91^{*}$ & 65.24 & 64.47 & 66.22 & \textbf{71.03} & ${+}5.79^{*}$ & ${+}6.56^{*}$ & ${+}4.81^{*}$ \\
+\bottomrule
+\end{tabular}
+\caption{\hbSmall with 250 and 1{,}000 training rows and 500 steps: test scores and the lead
+of our head (five runs, each with its own rows and random start; $^{*}$ as in
+Table~\ref{tab:dp-main}). \emph{Def.}: the default head at the better of its two learning
+rates; \emph{Const.}: the standard head that starts at the best constant prediction.}
+\label{tab:dp-few}
+\end{table*}
+
+\begin{figure}[!htbp]
+\centering
+\begin{tikzpicture}
+\definecolor{dpA}{HTML}{F47230}
+\definecolor{dpP}{HTML}{4A3AA7}
+\definecolor{dpV3}{HTML}{257DE0}
+\begin{axis}[scale only axis, width=6.3cm, height=4cm, xmode=log, log basis x=2, xmin=450, xmax=4440,
+  xtick={500,1000,2000,4000}, xticklabels={{500},{1{,}000},{2{,}000},{4{,}000}}, minor tick style={draw=none},
+  ymin=68, ymax=82, ytick distance=2, axis line style={black!25}, axis x line*=bottom, axis y line*=left,
+  tick style={black!25}, ticklabel style={font=\scriptsize, black!65}, label style={font=\scriptsize, black!65}, xlabel={training steps}, ylabel={test Spearman's $\rho$},
+  ymajorgrids, grid style={black!9}, every axis plot/.append style={line width=1pt, line join=round},
+  legend style={draw=none, fill=white, font=\scriptsize, at={(1,0.02)}, anchor=south east, row sep=-1pt}, legend cell align=left, reverse legend]
+\addplot[black!45, dotted, line width=0.7pt, forget plot] coordinates {(500,77.81) (4000,77.81)};
+\addplot[dpA, mark=square*, mark size=1.7pt, mark options={fill=dpA, draw=white, line width=0.35pt}] coordinates {(500,68.85) (1000,74.88) (2000,77.89) (4000,79.30)}; \addlegendentry{standard head}
+\addplot[dpP, mark=diamond*, mark size=2.4pt, mark options={fill=dpP, draw=white, line width=0.35pt}] coordinates {(500,73.77) (1000,76.32) (2000,77.86) (4000,79.26)}; \addlegendentry{default head}
+\addplot[dpV3, mark=*, mark size=1.8pt, mark options={fill=dpV3, draw=white, line width=0.35pt}] coordinates {(500,77.81) (1000,78.76) (2000,79.67) (4000,80.68)}; \addlegendentry{solved dual pooling head (ours)}
+\end{axis}
+\end{tikzpicture}
+\caption{STS with \hbSmall, trained for 500 (the benchmark's five epochs) to 4{,}000 steps,
+each head at its own best of three learning rates up to $10^{-4}$ (chosen on the development
+splits, means over five splits). Dotted: our head after 500 steps.}
+\label{fig:dp-length}
+\end{figure}
+
+\paragraph{Learning rate and length of training.}
+The benchmark fine-tunes for five epochs at a learning rate of $2\cdot10^{-5}$, which
+favours a head that has little left to learn. With \hbSmall we therefore gave the standard,
+the default and the first head and ours each its own best rate for the whole model
+($2\cdot10^{-5}$, $5\cdot10^{-5}$ or $10^{-4}$, chosen on the development splits; on STS,
+where $10^{-4}$ was the best of the three for all heads, we added $2\cdot10^{-4}$ and
+$4\cdot10^{-4}$). There the default head stays with $10^{-4}$, the other three prefer
+$2\cdot10^{-4}$, and our lead shrinks from 13.2, 7.3 and 6.9 to 8.0, 4.6 and 4.5 points over
+the standard, the default and the first head. On NHP, SA and OLD, choosing the rate gains
+the trained heads nothing on the test set. Averaged over the four tasks, with every head at
+its best rate, our head stays 2.8 points ahead of the standard head, 1.8 ahead of the
+default head and 2.0 ahead of the first head (1.05, 0.82 and 1.23 without STS; all six $p <
+0.02$ over the splits). With SinBERT-Small, where we compared the standard head, the default
+head and ours in the same way, the lead narrows from 11.2 and 9.7 points at $2\cdot10^{-5}$
+to 8.1 and 6.9 (6.6 and 6.3 without STS; all four $p < 0.001$), most of all on STS, from
+19.8 and 14.5 to 12.3 and 8.9. The lead is therefore not an effect of the benchmark's
+learning rate, but more than a third of the lead on STS is. Still larger rates would not
+change that: at $4\cdot10^{-4}$ every head scores lower on the development splits than at
+its best rate, with either encoder. On the other tasks we stopped at $10^{-4}$, which gains
+the usual heads at most 0.7 points on the test set over $5\cdot10^{-5}$.
+
+On STS the trained heads are still improving when the benchmark stops, so we also trained up
+to eight times as long, at the best of the first three rates (Figure~\ref{fig:dp-length}).
+With 2{,}000 steps they reach what our head reaches with 500, and the lead at equal length
+falls to 1.8 points, with 4{,}000 steps to 1.4, which is no longer significant over the test
+rows ($p = 0.10$ and $0.09$). On STS our head thus mainly saves training: a quarter of the
+steps and, as it has to be solved and compares tokens in every step, about half the time.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+Head & SA & OLD & NHP & STS & mean & $\Delta$ Ours & $\Delta$, text & failed \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{\hbSmall}} \\
+Standard & 69.09 & 82.49 & 71.83 & 63.59 & 71.75 & ${+}3.61^{*}$ & ${+}3.63^{*}$ & 0 \\
+Default & 69.29 & 82.40 & 72.65 & 68.09 & 73.11 & ${+}2.25^{*}$ & ${+}2.65^{*}$ & 0 \\
+First dual & 68.60 & 82.70 & 70.92 & 68.67 & 72.72 & ${+}2.64^{*}$ & ${+}2.71^{*}$ & 0 \\
+Ours & \textbf{70.09} & \textbf{83.09} & \textbf{73.16} & \textbf{75.10} & \textbf{75.36} &  &  & 0 \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{\hbBase}} \\
+Standard & 72.98 & 83.74 & \textbf{75.34} & 72.20 & 76.06 & ${+}1.89^{*}$ & ${+}2.38^{*}$ & 2 \\
+Default & 72.83 & 83.76 & 74.62 & 76.14 & 76.84 & ${+}1.12^{*}$ & ${+}1.32^{*}$ & 0 \\
+First dual & \textbf{73.16} & 84.14 & 74.44 & 76.56 & 77.08 & ${+}0.88^{*}$ & ${+}0.86^{*}$ & 1 \\
+Ours & 73.07 & \textbf{84.78} & \textbf{75.34} & \textbf{78.64} & \textbf{77.96} &  &  & 0 \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{SinBERT-Small}} \\
+Standard & 58.49 & 81.81 & 51.72 & 51.07 & 60.77 & ${+}10.42^{*}$ & ${+}11.24^{*}$ & 0 \\
+Default & 58.93 & 81.75 & 51.56 & 55.78 & 62.01 & ${+}9.18^{*}$ & ${+}9.74^{*}$ & 0 \\
+Ours & \textbf{62.92} & \textbf{81.94} & \textbf{69.71} & \textbf{70.18} & \textbf{71.19} &  &  & 0 \\
+\bottomrule
+\end{tabular}
+\caption{The main comparison with the settings of the benchmark's released models, batches
+of 8 at a learning rate of $10^{-5}$: test scores of five runs, each with its own split and
+random start; best score per column in bold. \emph{$\Delta$ Ours}: lead of our head on the
+average ($^{*}$: $p < 0.05$ both over runs and over test rows); \emph{$\Delta$, text}: the
+same lead with the settings of the benchmark's text (Tables~\ref{tab:dp-seeds}
+and~\ref{tab:dp-encoders}). \emph{failed}: how many of the 20 first attempts broke down;
+these runs are repeated as in Table~\ref{tab:dp-seeds}.}
+\label{tab:dp-settings}
+\end{table*}
+
+\paragraph{The settings of the released models.}
+The benchmark's paper describes batches of 32 at a learning rate of $2\cdot10^{-5}$, and so
+far we have followed it. The fine-tuned models that its authors released for SA and STS were
+trained with batches of 8 at $10^{-5}$, also for five epochs. We therefore ran the main
+comparison once more with these settings on both HelaBERT encoders and on SinBERT-Small
+(Table~\ref{tab:dp-settings}). It comes out the same. Averaged over both HelaBERT encoders
+our head is 2.8 points ahead of the standard head (95\% interval 2.1 to 3.4), 1.7 ahead of
+the default head (1.1 to 2.3) and 1.8 ahead of the first head, against 3.0, 2.0 and 1.8 with
+the settings of the benchmark's text. Without STS it is 0.7, 0.7 and 0.9 points ahead. All
+six leads are significant, the first two, which we had named as the test, also after Holm's
+correction ($p < 0.002$). On SinBERT-Small it is 10.4 and 9.2 points ahead of the standard
+and the default head, against 11.2 and 9.7 before, and 7.5 and 7.4 without STS, again all
+significant. On XLM-R-Base, where we ran only STS and NHP, our head is 6.7 and 4.9 points
+ahead of them on STS (five runs, both significant), and the default head reproduces the
+benchmark's printed score (73.0 against 73.3). We had expected a smaller lead on HelaBERT,
+because batches of 8 give the usual heads four times as many steps to catch up on STS. They
+do not: at half the rate the standard head of \hbSmall reaches 63.6 after 2{,}000 steps, no
+more than after 500 steps at $2\cdot10^{-5}$ (63.3). What it lacks on STS is a higher rate,
+not more steps alone. For every head the averages of the same runs under the two settings
+lie within half a point of each other on this encoder, and within a point on SinBERT-Small.
+
 % ================================================================
 \section{Discussion}
 \label{sec:discussion}
