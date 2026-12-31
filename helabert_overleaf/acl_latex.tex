@@ -3035,6 +3035,91 @@ level at step 50, falls back at step 100 and is above it again from step 150.}
 \label{fig:dp-nhp}
 \end{figure*}
 
+% ----------------------------------------------------------------
+\subsection{Stability, Cost, and Summary}
+\label{subsec:dp-stability}
+
+\paragraph{Runs that break down.}
+On STS with \hbBase, fine-tuning sometimes breaks down: soon after the learning rate has
+reached its peak, the encoder gives the same state to every token of every text, and it
+stays that way. This is the known failure of fine-tuning BERT, traced to vanishing gradients
+early in training \citep{mosbach-etal-2021-stability}. In a run that we followed, the lower
+four layers stay intact, and each layer above them makes all tokens more alike by a factor
+of three to seven. Our first runs suggested that this is rarer under our head, so we tested
+it on 60 new pairs of development split and random start, with the tests fixed beforehand
+(development rows only). We count a run as collapsed if the spread of the \texttt{[CLS]}
+states over 100 development texts ends below 5\% of what it is before training.
+
+In complete runs the encoder collapsed in 2 of 60 runs with our head, in 9 with the standard
+head and in 13 with our own architecture trained from the best constant prediction (exact
+permutation test within the runs, $p = 0.007$). A few more encoders break down only partly.
+For each head the last scores fall into two groups with a wide gap between them, and by this
+count, which we had not planned, 3, 10 and 16 of the 60 runs are broken ($p = 0.008$). Most
+of this happens in the first 200 of the 500 steps, for which we compared more heads on the
+same 60 pairs. In these steps the encoder collapsed in 1 of 60 runs with our head, in 9 with
+the standard head, in 6 with the standard head that starts at the best constant prediction,
+and in 14 with our own architecture trained from there (exact permutation test within the
+runs, $p = 0.002$; exact McNemar tests with Holm's correction, $p = 0.002$ against the last
+and $p = 0.02$ against the standard head).
+
+Two further heads show what this takes. The standard head, solved and fixed like ours,
+collapsed in 10 runs, as often as the trained heads ($p = 1.0$), and our head, trained
+further from its solution, also in 10 ($p = 0.02$ against ours, after Holm's correction). So
+in these runs neither the solution nor the features protected the encoder alone; it took
+both, with the head kept fixed. We do not know why. It is not that the encoder moves less:
+by step 38 its weights had moved as little under these two heads as under ours.
+
+The forty test runs of our second experiment do not repeat this. By the last development
+score 6 of them are broken under our head, 5 under our architecture trained from the best
+constant prediction (a sixth, low on the test set only, is not counted) and 7 under the
+standard head with the same start (first attempts). Over the 60 pairs, the twenty runs of
+Table~\ref{tab:dp-seeds} and these forty together, 10 of 120 runs are broken under our head
+and 23 under its trained version (exact McNemar test, not planned, $p = 0.03$). That our
+head makes breakdowns rarer is therefore likely but not settled, and the 60 pairs alone
+overstate it.
+
+Averaged over the 60 complete runs, the solved and the trained version of our head are level
+on the development rows ($+0.9$ for the solved one, 95\% interval $-0.6$ to $2.4$). In the
+41 runs in which neither is broken by its last score, the trained one is 1.7 points ahead
+($p < 0.001$, not planned). In the forty test runs it is 1.1 points ahead over all of them
+(95\% interval $-0.8$ to $3.1$) and 1.2 in the 30 in which neither is broken ($p = 0.002$).
+On this encoder the trained version is thus the better choice after the benchmark's five
+epochs, above all if broken runs can be repeated.
+
+What the head reads decides what is left when the encoder does break down. From
+\texttt{[CLS]} alone a head can only predict a constant (Spearman correlations between $-7$
+and $5$ on the development rows). With our architecture the score falls to between 64 and 74
+instead, because the tokens of the two texts are also compared on the word embeddings, below
+the layers that collapse. In one such model these comparisons alone give the full score
+(71.0) and all other inputs together give 0.0; in a healthy run of the same head all other
+inputs together give 84.3 of 84.6.
+
+\paragraph{Cost.}
+Our head has between 4 thousand (OLD, \hbSmall) and 118 thousand parameters (SA, \hbBase),
+against 593 thousand and 2.4 million for the first dual pooling head. On single texts it
+adds at most 4\% to the time of a forward pass. On pairs, where every token is compared with
+every token of the other text, it adds 22 to 43\% on \hbSmall and 7 to 9\% on \hbBase.
+Solving it takes three passes over the training rows without gradients and three
+eigendecompositions. With it, a complete run of the benchmark takes 11 to 13\% longer than
+with the standard head on OLD and 1.5 to 2.3 times as long on pairs.
+
+\paragraph{Summary.}
+With the benchmark's settings our head is significantly ahead of the standard, the default,
+and the first dual pooling head on the average of Sinhala-GLUE with five of the six
+encoders: by 2.4 to 11.2 points over the standard head, 1.3 to 9.7 over the default head and
+0.9 to 9.1 over the first dual pooling head. With XLM-R-Base it is 1.7 points ahead of the
+default head, all of it from STS, but not significantly ahead of the standard head, and
+level with the first head. If every head gets its own best learning rate, about a fifth to a
+third of the lead goes and the rest stays significant (\hbSmall and SinBERT-Small). A better
+start explains a part of this, the pooling the rest: against a standard head that starts
+equally well and is trained in the same way, the pooled views are worth 1.3 to 8.5 points
+with five encoders, all significant; with XLM-R-Base only our solved head and the first head
+are ahead of it. The lead is large on STS, with few labelled rows, after little training and
+with the SinBERT models. It is small or absent on OLD, on the four single-text tasks after
+all epochs and, with \hbBase, Sinhala-RoBERTa and XLM-R-Base, over the usual heads on the
+three tasks other than STS. All of this is Sinhala, and the three strongest models of the
+benchmark's paper, which are not public, remain untested.
+
 % ================================================================
 \section{Discussion}
 \label{sec:discussion}
