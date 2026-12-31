@@ -28,6 +28,7 @@
 % Names of the second-generation models. To rename them everywhere, change these two lines.
 \newcommand{\hbSmall}{HelaBERT-Small-v2\xspace}
 \newcommand{\hbBase}{HelaBERT-Base\xspace}
+\newtheorem{proposition}{Proposition} % appendix with derivations
 
 \title{HelaBERT: Enhancing Sinhala Language Understanding with Dual Pooling Classification Head}
 
@@ -1755,6 +1756,8 @@ is not enough, and then derive a head and an initialisation that make them count
 and its classifier are solved in closed form, and only the encoder is fine-tuned. In this
 section, \emph{our head} is this \textbf{solved dual pooling head}. All experiments use the
 second generation of HelaBERT, and other public encoders, with framed inputs.
+Appendix~\ref{sec:appendix-solve} lists every step of the solution, and
+Appendix~\ref{sec:appendix-proofs} contains the proofs.
 
 % ----------------------------------------------------------------
 \subsection{Why Pooled Views Are Not Read}
@@ -4272,6 +4275,291 @@ in 13 of 20 with \hbBase) and NHP with SinBERT-Small (kept in none of 5). The le
 how much of the label a fit gives back to its own row, which the encoder then does not see
 as an error: 26 to 43\% on STS over the six encoders, where the rows are few and the texts
 short, and at most 18\% on all other tasks.
+
+% ================================================================
+\section{Derivations}
+\label{sec:appendix-proofs}
+
+This appendix gives the statements behind Section~\ref{sec:dp-solved} with short proofs. We
+checked each of them by simulation. Propositions~\ref{prop:zero} and~\ref{prop:votes} are
+approximations; we say what they neglect.
+
+\subsection{Why a Head Stays at Its Random Start}
+\label{subsec:proofs-start}
+
+\begin{proposition}[Movement of a weight]
+\label{prop:adam}
+Let an entry of a weight matrix be trained by Adam with $\beta_1 = 0.9$, $\beta_2 = 0.999$,
+and step sizes $\eta_1, \dots, \eta_T$. It changes by at most $7.3 \sum_t \eta_t$, whatever
+its gradients are, and by $\sum_t \eta_t$ if its gradient is constant.
+\end{proposition}
+\emph{Proof.} Let $m_t$ and $v_t$ be the running averages of the gradients $g_i$ and of
+their squares. By the Cauchy--Schwarz inequality
+\begin{align*}
+  m_t^2 &= (1-\beta_1)^2 \Bigl(\sum_{i \le t} \beta_1^{t-i} g_i\Bigr)^2 \\
+        &\le \frac{(1-\beta_1)^2}{1-\beta_2} \sum_{j \ge 0} \Bigl(\frac{\beta_1^2}{\beta_2}\Bigr)^{\!j}\, v_t \;\le\; 7.27^2\, v_t,
+\end{align*}
+and the bias corrections only lower the ratio. For a constant gradient the corrected
+averages are $g$ and $g^2$. \hfill$\square$
+
+\smallskip \noindent Gradients that change their sign move an entry less. In the 7{,}171
+head matrices that we trained on the four tasks at the learning rate of the encoder, no
+entry moved by more than $0.84 \sum_t \eta_t$. With linear warm-up and decay the sum is
+$\frac{1}{2}\eta T$.
+
+\begin{proposition}[A random readout]
+\label{prop:readout}
+Let a view in $\mathbb{R}^D$ have class means $\boldsymbol{\delta}$ apart and covariance
+$s^2\mathbf{I}$. For a random direction $\mathbf{r} \sim \mathcal{N}(\mathbf{0},
+\mathbf{I})$ the squared separation $(\mathbf{r}^{\top}\boldsymbol{\delta})^2 /
+(s^2\|\mathbf{r}\|^2)$ is in expectation $\frac{1}{D}$ of $\|\boldsymbol{\delta}\|^2/s^2$,
+the largest separation of any direction.
+\end{proposition}
+\emph{Proof.} $\mathbf{r}/\|\mathbf{r}\|$ is uniform on the unit sphere, so
+$\mathbb{E}[\mathbf{r}\mathbf{r}^{\top}/\|\mathbf{r}\|^2] = \mathbf{I}/D$. The largest value
+follows from the Cauchy--Schwarz inequality. \hfill$\square$
+
+\begin{proposition}[What a random start leaves]
+\label{prop:noise}
+Let a linear classifier $\mathbf{W}$ read $D$ features of $n$ training rows, let
+$\mathbf{P}$ be the projection on the span of these rows, and let the entries of its start
+$\mathbf{W}_0$ be independent and uniform on $[-1/\sqrt{D}, 1/\sqrt{D}]$. (i) No gradient of
+a training loss has a part outside the span, so gradient descent leaves
+$\mathbf{W}_0(\mathbf{I} - \mathbf{P})$ as it is. (ii) For a new row $\mathbf{f}$ this part
+adds noise with mean zero and variance $\|(\mathbf{I} - \mathbf{P})\mathbf{f}\|^2/(3D)$ to
+every output.
+\end{proposition}
+\emph{Proof.} (i) The loss depends on $\mathbf{W}$ through the outputs
+$\mathbf{W}\mathbf{f}_i$ only, so its gradient is a sum of terms
+$\mathbf{u}_i\mathbf{f}_i^{\top}$. (ii) The entries of $\mathbf{W}_0$ have mean zero and
+variance $1/(3D)$. \hfill$\square$
+
+\smallskip \noindent Adam rescales the entries of the gradient and so also moves this part,
+but blindly, since the loss does not depend on it. With standardised features
+$\|\mathbf{f}\|^2$ is about $D$, which gives the $\sqrt{s/3}$ of
+Section~\ref{subsec:dp-diagnosis}. If there are fewer features than rows the part vanishes,
+but directions in which the rows hardly differ are still learned slowly.
+
+\subsection{Pairs of Texts}
+\label{subsec:proofs-pairs}
+
+\begin{proposition}[Dilution]
+\label{prop:dilution}
+Let $\mathbf{p}_a \sim \mathcal{N}(\boldsymbol{\mu}_y, \boldsymbol{\Sigma})$ depend on the
+class $y$ and $\mathbf{p}_b \sim \mathcal{N}(\boldsymbol{\nu}, \tau\boldsymbol{\Sigma})$
+not, and let both be independent. In $\pi\mathbf{p}_a + (1-\pi)\mathbf{p}_b$ the squared
+Mahalanobis distance between two classes is $\pi^2/(\pi^2 + \tau(1-\pi)^2)$ of that in
+$\mathbf{p}_a$.
+\end{proposition}
+\emph{Proof.} The difference of the means is multiplied by $\pi$, and the covariance is
+$(\pi^2 + \tau(1-\pi)^2)\boldsymbol{\Sigma}$. \hfill$\square$
+
+\smallskip \noindent At $\tau = 1$ this leaves 1.2\% for the median comment of SA ($\pi =
+0.10$) and 0.14\% for the median headline of NHP ($\pi = 0.036$). Pooling each text on its
+own loses nothing, since the joint mean can be computed from the two means and the two
+lengths.
+
+\begin{proposition}[Relations]
+\label{prop:relation}
+(i) If $\mathbf{p}_a$ has the same distribution in all classes, and so has $\mathbf{p}_b$,
+then $f(\mathbf{p}_a) + g(\mathbf{p}_b)$ has the same mean in all classes for all $f$ and
+$g$. (ii) Let the $H$ coordinate pairs $(a_h, b_h)$ of two texts be independent and standard
+normal, with correlation $\rho$ if the texts match and 0 if they do not. The log-likelihood
+ratio of a match is the sum over $h$ of
+\[
+  \frac{2\rho(1-\rho)\, a_h b_h - \rho^2 (a_h - b_h)^2}{2(1-\rho^2)} - \frac{1}{2}\log(1-\rho^2).
+\]
+\end{proposition}
+\emph{Proof.} (i) The mean of a sum is the sum of the means. (ii) The exponents are $-(a^2 -
+2\rho ab + b^2)/(2(1-\rho^2))$ and $-(a^2 + b^2)/2$. Take the difference and insert $a^2 +
+b^2 = (a-b)^2 + 2ab$. \hfill$\square$
+
+\smallskip \noindent Our head reads $|a - b|$ instead of $(a-b)^2$. In a simulation with $H
+= 32$ and $\rho = 0.35$ a linear rule on $|a-b|$ and $ab$ is right for 84.6\% of the pairs,
+on $(a-b)^2$ and $ab$ for 84.8\%, and on $a$ and $b$ themselves for 49.9\%; the best
+possible rule reaches 85.0\%.
+
+\begin{proposition}[Compare, then pool]
+\label{prop:compare}
+Let the $n_a$ tokens of one text and the $n_b$ tokens of another be independent vectors of
+$H$ independent standard normal coordinates. If the texts match, $k$ tokens of the first
+each have a partner in the second, whose coordinates correlate with theirs by $\rho$. Treat
+the products $\mathbf{x}_i^{\top}\mathbf{y}_j/\sqrt{H}$ as normal, and the best matches of
+different tokens as independent. In units of the standard deviation without a match, a match
+shifts the product of the two means by
+\[
+  k\rho\,\sqrt{H/(n_a n_b)},
+\]
+and the mean over the first text of the best product in the second by
+\[
+  \frac{k}{\sqrt{n_a}} \cdot \frac{\mathbb{E}\max\{M_{n_b-1}, S\} - \mathbb{E}M_{n_b}}{\mathrm{sd}(M_{n_b})},
+\]
+where $M_n$ is the largest of $n$ standard normal numbers and $S \sim
+\mathcal{N}(\rho\sqrt{H}, 1 + \rho^2)$.
+\end{proposition}
+\emph{Proof.} The product of two unrelated tokens has mean 0 and variance $H$, that of two
+partners mean $\rho H$ and variance $(1+\rho^2)H$. The product of the means is the average
+of all $n_a n_b$ products. In the second case a token without a partner contributes
+$M_{n_b}$, and one with a partner the larger of $M_{n_b-1}$ and $S$. \hfill$\square$
+
+\smallskip \noindent $\mathbb{E}M_n$ grows no faster than $\sqrt{2\log n}$, so the longer
+text costs the logarithm of its length and not its root. For the median lengths of NHP ($n_a
+= 7$, $n_b = 187$) with $k = 2$, $\rho = 0.7$, and $H = 64$ the shifts are 0.31 and 5.4
+(simulated: 0.32 and 4.7; the second is lower than the formula because the tokens of the
+first text share their candidates).
+
+\subsection{Two Views}
+\label{subsec:proofs-views}
+
+\begin{proposition}[Two kinds of evidence]
+\label{prop:views}
+Let the $n$ tokens $\mathbf{h}_i$ of a text be independent $\mathcal{N}(\mathbf{0},
+\boldsymbol{\Sigma})$ in one class. In the other class $\boldsymbol{\delta}$ is added to (i)
+all tokens or (ii) one token at a position that is uniformly distributed. With $\ell_i =
+\boldsymbol{\delta}^{\top}\boldsymbol{\Sigma}^{-1}\mathbf{h}_i -
+\frac{1}{2}\boldsymbol{\delta}^{\top}\boldsymbol{\Sigma}^{-1}\boldsymbol{\delta}$ the
+log-likelihood ratio is (i) $\sum_i \ell_i$, a linear function of the mean $\mathbf{m}$ of
+the tokens, and (ii)
+\[
+  \log\frac{1}{n}\sum_i e^{\ell_i} = \max_{\boldsymbol{\alpha}} \Bigl\{ \sum_i \alpha_i\ell_i - \mathrm{KL}(\boldsymbol{\alpha}\,\|\,\mathbf{u}) \Bigr\}
+\]
+with the uniform distribution $\mathbf{u}$. The maximum over all probability vectors is
+reached by $\boldsymbol{\alpha} = \operatorname{softmax}(\boldsymbol{\ell})$, and this
+$\alpha_i$ is the posterior probability that token $i$ is the shifted one.
+\end{proposition}
+\emph{Proof.} $\ell_i$ is the log-likelihood ratio of token $i$ if it is shifted. (i) The
+tokens are independent. (ii) The likelihood ratio is the average of $e^{\ell_i}$ over the
+positions, and by Bayes' rule the posterior of a position is proportional to $e^{\ell_i}$.
+The left side minus the term in braces is
+$\mathrm{KL}(\boldsymbol{\alpha}\,\|\operatorname{softmax}(\boldsymbol{\ell})) \ge 0$.
+\hfill$\square$
+
+\smallskip \noindent Real texts lie between the two cases. In simulated texts of 128 tokens,
+the mean, the attention score of (ii), a linear rule on both, and the best possible rule are
+right for 86.9, 86.6, 86.9, and 86.9\% of the texts if all tokens are shifted, 75.9, 79.1,
+79.4, and 79.7\% if 16 are, and 57.7, 91.5, 91.6, and 91.5\% if one is.
+
+\begin{proposition}[Attention contains the mean]
+\label{prop:contain}
+Let $\mathbf{a}(\mathbf{q}) = \sum_i \alpha_i \mathbf{x}_i$ with the weights
+$\boldsymbol{\alpha} = \operatorname{softmax}_i(\mathbf{q}^{\top}(\mathbf{x}_i -
+\mathbf{m}))$, and let $\mathbf{S}$ be the covariance of the tokens within the text. Then
+\[
+  \mathbf{a}(\mathbf{q}) = \mathbf{m} + \mathbf{S}\mathbf{q} + O(\|\mathbf{q}\|^2),
+\]
+and the average of $\mathbf{a}(\mathbf{q})$ and $\mathbf{a}(-\mathbf{q})$ is $\mathbf{m} +
+O(\|\mathbf{q}\|^2)$.
+\end{proposition}
+\emph{Proof.} The softmax is $\frac{1}{n}(1 + \mathbf{q}^{\top}(\mathbf{x}_i - \mathbf{m}) +
+O(\|\mathbf{q}\|^2))$, because the scores sum to zero. The first-order terms of $\mathbf{q}$
+and $-\mathbf{q}$ cancel. \hfill$\square$
+
+\smallskip \noindent With two classes the two queries of a stream point in opposite
+directions, and with more classes they are centred over the classes. The average of the
+attention views of a stream is therefore close to its mean: before fine-tuning \hbSmall it
+explains 92\% of the variance of the mean view on OLD, 79 to 97\% on SA, and 57 to 84\% on
+STS. A linear classifier can read most of the mean from the attention views, which is why
+leaving the means out of it changes so little in Table~\ref{tab:dp-parts}. They are needed
+to find the queries.
+
+\subsection{The Solution}
+\label{subsec:proofs-solution}
+
+\begin{proposition}[Leaving out a row]
+\label{prop:loo}
+Let the rows of $\mathbf{X}$ be $\mathbf{x}_i^{\top}$, including a column of ones for the
+intercept. Let $\boldsymbol{\Lambda}$ be diagonal, with $\lambda$ for every feature and 0
+for the intercept, $\mathbf{A} = \mathbf{X}^{\top}\mathbf{X} + \boldsymbol{\Lambda}$,
+$\mathbf{W}^{\top} = \mathbf{A}^{-1}\mathbf{X}^{\top}\mathbf{T}$, and $\mathbf{H} =
+\mathbf{X}\mathbf{A}^{-1}\mathbf{X}^{\top}$. Let $\mathbf{W}^{(-i)}$ be the solution without
+row $i$, $\mathbf{s}_i = \mathbf{W}\mathbf{x}_i$, $\mathbf{e}_i = \mathbf{t}_i -
+\mathbf{W}^{(-i)}\mathbf{x}_i$, and $\mathbf{g}_i = \mathbf{A}^{-1}\mathbf{x}_i$. Then (i)
+$\mathbf{W} = \mathbf{W}^{(-i)} + \mathbf{e}_i\mathbf{g}_i^{\top}$, (ii) $\mathbf{t}_i -
+\mathbf{s}_i = (1 - H_{ii})\,\mathbf{e}_i$, and (iii)
+$\mathbf{X}^{\top}(\mathbf{X}\mathbf{W}^{\top} - \mathbf{T}) =
+-\boldsymbol{\Lambda}\mathbf{W}^{\top}$.
+\end{proposition}
+\emph{Proof.} Since $\mathbf{X}^{\top}\mathbf{T} = \mathbf{A}\mathbf{W}^{\top}$, the
+solution without row $i$ satisfies
+\[
+  (\mathbf{A} - \mathbf{x}_i\mathbf{x}_i^{\top})\,\mathbf{W}^{(-i)\top} = \mathbf{A}\mathbf{W}^{\top} - \mathbf{x}_i\mathbf{t}_i^{\top},
+\]
+so $\mathbf{A}(\mathbf{W} - \mathbf{W}^{(-i)})^{\top} = \mathbf{x}_i\mathbf{e}_i^{\top}$,
+which is (i). Applied to $\mathbf{x}_i$, (i) gives $\mathbf{s}_i =
+\mathbf{W}^{(-i)}\mathbf{x}_i + H_{ii}\mathbf{e}_i$, which is (ii). (iii) is the normal
+equation. \hfill$\square$
+
+\smallskip \noindent Section~\ref{subsec:dp-start} uses all three. By (ii) the leave-one-out
+outputs for every penalty follow from one eigendecomposition, and the residuals from which
+the encoder learns are smaller than those on new rows by the factor $1 - H_{ii}$. By (iii)
+these residuals are uncorrelated with every feature up to the penalty, so a solved head asks
+the encoder only for what its features lack. And by (i) an attention query taken from
+$\mathbf{W}$ knows the labels of the rows it is used on: the score of a token $\mathbf{x}$
+of row $i$ for class $k$ contains $e_{ik}\,\mathbf{g}_i^{\top}(\mathbf{x} - \mathbf{m})$,
+which moves the attention towards the tokens that speak for the row's own label, the more so
+the worse the honest prediction was. With the queries of $\mathbf{W}^{(-i)}$ the features of
+row $i$ depend on the labels of the other rows only. We tested this on synthetic texts with
+random labels, two classes, and 1{,}500 rows, where nothing can be learned and a constant
+has the loss 0.693. With ordinary queries the leave-one-out loss is 0.685 and the loss on
+new texts 0.701; with honest queries they are 0.692 and 0.694.
+
+\begin{proposition}[A head trained from zero]
+\label{prop:zero}
+Let a linear head read $D$ standardised features of $n$ rows from a fixed encoder, start at
+zero with the mean target as its intercept, and be trained on the squared error by Adam with
+batches of $B$ rows. Let $\sigma$ be the rms residual during the run, averaged with the
+weights $\eta_t$. If the gradient of each weight is dominated by the noise of the batches,
+the head ends close to the ridge solution with the penalty $\lambda =
+n\sigma/(\sqrt{B}\sum_t \eta_t)$.
+\end{proposition}
+\emph{Derivation.} The gradient of weight $j$ has the mean
+$-2\,\mathbf{X}_j^{\top}(\mathbf{t} - \mathbf{s})/n$ over the rows, and over batches the
+standard deviation $2\sigma/\sqrt{B}$, because the features have variance 1. Adam divides by
+the root of the running average of its square, which is about $2\sigma/\sqrt{B}$ if the
+noise dominates. On average the weight thus moves by
+$\eta_t\,(\sqrt{B}/\sigma)\,\mathbf{X}_j^{\top}(\mathbf{t} - \mathbf{s})/n$. This is
+gradient flow on half the mean squared error, for the time $\tau =
+\sqrt{B}\sum_t\eta_t/\sigma$. Along an eigenvector of $\mathbf{X}\mathbf{X}^{\top}$ with
+eigenvalue $\omega$, gradient flow reaches the share $1 - e^{-\omega\tau/n}$ of the
+least-squares fit and ridge regression the share $\omega/(\omega + \lambda)$. At $\lambda =
+n/\tau$ these are close, and the risk of the flow is at most 1.69 times that of ridge
+regression \citep{ali-etal-2019-continuous}. With cross-entropy and small logits, a class
+probability moves $\frac{1}{C}$ as fast as its logit, which divides the time by $C$ and
+multiplies the penalty by it.
+
+\smallskip \noindent The noise dominates as long as no single feature correlates with the
+residual by more than $1/\sqrt{B}$, which is 0.18 for batches of 32. With $E$ epochs of
+linear warm-up and decay the penalty becomes $2\sqrt{B}\,\sigma/(\eta E)$: it does not
+depend on the number of rows, and in units of the mean eigenvalue it falls with the number
+of features. On synthetic features with five different spectra (3{,}200 rows, 2{,}000
+features, five epochs) the ridge solution that is most similar to the trained head has 0.78
+to 1.10 times the penalty of the formula, and its outputs on new rows correlate with those
+of the head by 0.998 or more. Section~\ref{subsec:dp-start} gives the result on the features
+of \hbSmall.
+
+\begin{proposition}[Features without information]
+\label{prop:votes}
+For a large penalty the ridge weights are $\mathbf{W} \approx (\mathbf{T} -
+\bar{\mathbf{T}})^{\top}\mathbf{X}/\lambda$: every feature votes with its covariance with
+the label. Standardised features that are independent of the label leave the expected output
+of a new row as it is, but $D_2$ of them add $V_2 = D_2\,\|\mathbf{T}_k -
+\bar{\mathbf{T}}_k\|^2/\lambda^2$ to the variance of output $k$. If the other features
+contribute the variance $V_1$, the separation of the classes in units of the standard
+deviation is multiplied by $\sqrt{V_1/(V_1 + V_2)}$.
+\end{proposition}
+\emph{Proof.} For $\lambda$ far above the eigenvalues of $\mathbf{X}^{\top}\mathbf{X}$ the
+inverse in the ridge solution is $\mathbf{I}/\lambda$. The weight of a useless feature is
+then $\mathbf{X}_j^{\top}(\mathbf{T}_k - \bar{\mathbf{T}}_k)/\lambda$, with mean zero and
+variance $\|\mathbf{T}_k - \bar{\mathbf{T}}_k\|^2/\lambda^2$, and in a new row the feature
+has variance 1. \hfill$\square$
+
+\smallskip \noindent One penalty serves all features, so it cannot switch the useless ones
+off. In a simulation with 1{,}500 rows and 400 useful features, ridge regression with the
+best of three penalties is right for 81.4\% of new rows. With 800 and 3{,}200 useless
+features more this falls to 77.4 and 70.7\%; the proposition predicts 77.3 and 70.7\%. A
+solved head should therefore read the streams that a kind of evidence needs and no more.
+This agrees with our development runs, in which token streams from more layers improved the
+start but not the fine-tuned model (Section~\ref{subsec:dp-start}).
 
 \section{GPT-4o-mini Few-Shot Baseline}
 \label{sec:appendix-gpt}
