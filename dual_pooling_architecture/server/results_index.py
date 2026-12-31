@@ -112,6 +112,7 @@ OTHER = [
     ("dual_pooling/v3/logs", "Logs", [("queue_events.log, labq.log", "every job of the server with its times")]),
     ("dual_pooling/v3/lab", "Queue", [("labq.txt", "the calls that made the lab files")]),
     ("overleaf", "The whole paper (`helabert_overleaf/`): its new tables, numbers and checks, from 31 December", [
+        ("HelaBERT_draft.pdf", "**the whole paper as a PDF**, built from the last commit"),
         ("tables.py", "**makes the new tables of the paper from the raw files**: `python tables.py NAME`"), ("published_glue.json", "printed scores of the Sinhala-GLUE paper"),
         ("tokenizer_stats.py, tokenizers.json", "the two tokenizers: tokens per word, unknown tokens"), ("glue_stats.py, glue_stats.json", "rows, words and tokens of the six tasks"),
         ("eval_overlap.py, eval_overlap.json", "which test texts stand in the pre-training corpus"), ("old_seen.py, old_seen.json, old_seen_mask.npz", "OLD: scores on test tweets that stand in the corpus and on new ones"),
@@ -210,7 +211,7 @@ def build():
           "## 1. Where to look first", "", "| I want | look at |", "|---|---|",
           "| the result in one table | document, section 0; made by `dual_pooling/v3/tools/overview.py` |",
           "| the paper section as a PDF | `dual_pooling/v3/paper/dual_pooling_v3.pdf` |",
-          "| the whole paper, and what was added to it | `helabert_overleaf/acl_latex.tex`; `helabert_overleaf/ADDITIONS.md`, commit by commit with line numbers |",
+          "| the whole paper, and what was added to it | `overleaf/HelaBERT_draft.pdf`, source `helabert_overleaf/acl_latex.tex`; `helabert_overleaf/ADDITIONS.md`, commit by commit with line numbers |",
           "| the main comparison (ten runs, benchmark harness) | table `dual_pooling/v3/tables/main.md`, raw runs `dual_pooling/outputs/M` |",
           "| the main comparison with other random starts | tables `seeds_end_claims.md` and `seeds_ok.md`, raw runs `dual_pooling/v3/lab/seeds_*.jsonl` |",
           "| proof that the numbers are right | `dual_pooling/v3/lab_dev/recheck_all_*.txt` (the newest), `dual_pooling/v3/tables/recheck_main.txt` (independent code); section 7 says how to run it |",
