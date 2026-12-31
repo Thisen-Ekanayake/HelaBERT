@@ -3417,6 +3417,96 @@ All & 17{,}472{,}991 & 49.9 & 8{,}749{,}319 \\
 \end{table}
 
 % ================================================================
+\section{Evaluation Texts in the Pre-training Corpus}
+\label{sec:appendix-overlap}
+
+We removed no evaluation texts from the pre-training corpus. Table~\ref{tab:eval-overlap}
+shows how many of the test texts stand in the corpus of the second generation word for word.
+Nearly all articles of NHP and SA do: those of NHP come from NSINA, which is a part of the
+corpus, and those of SA are news articles, which the web crawls have collected as well. The
+same holds for about half of the NER sentences and 40\% of the tweets of OLD and the texts
+of News Category. The sentences of STS, which were translated for this dataset, do not
+occur, and neither do most comments of SA and Sentiment.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Test texts} & \textbf{Texts} & \textbf{$\geq$13} & \textbf{Runs} & \textbf{Half} & \textbf{None} \\
+\midrule
+SA: comments & 1{,}724 & 1{,}021 & 8.8 & 9.3 & 90.2 \\
+SA: articles & 1{,}724 & 1{,}724 & 87.0 & 92.6 & 5.6 \\
+OLD: tweets & 2{,}500 & 1{,}820 & 37.9 & 40.1 & 52.0 \\
+\quad non-offensive & 1{,}485 & 1{,}010 & 57.2 & 60.3 & 28.7 \\
+\quad offensive & 1{,}015 & 810 & 13.9 & 14.9 & 81.1 \\
+NHP: headlines & 1{,}967 & 131 & 77.3 & 76.3 & 19.1 \\
+NHP: articles & 1{,}967 & 1{,}967 & 98.2 & 99.8 & 0.1 \\
+STS: sentences & 1{,}998 & 261 & 0.0 & 0.0 & 100.0 \\
+NER: sentences & 1{,}001 & 811 & 48.6 & 48.7 & 46.1 \\
+\midrule
+News Category & 650 & 506 & 39.7 & 41.7 & 54.7 \\
+Sentiment & 513 & 313 & 5.8 & 6.1 & 93.6 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Test texts that also stand in the pre-training corpus of the second generation, word for word. $\geq$13: texts with at least 13 tokens in a row that the tokenizer knows, on which the shares (\%) are based. Runs: average share of a text's runs of 13 tokens that occur in the corpus. Half, None: texts of which at least half of the runs occur there, or none.}
+\label{tab:eval-overlap}
+\end{table}
+
+The corpus contains these texts without labels. In NHP, where the label says whether a
+headline belongs to an article, the order of the texts could still give it away. In none of
+the 77 true pairs of the test part whose headline has at least twelve tokens does the
+headline stand directly before its article in the corpus. Two effects remain possible.
+
+First, the corpus gives a hint at the label in OLD. The released corpus that part~B is taken
+from includes only the non-offensive tweets of SemiSOLD, and 60\% of the non-offensive test
+tweets are found in our corpus for at least half, but only 15\% of the offensive ones. An
+encoder that remembers a tweet could therefore call it non-offensive.
+Table~\ref{tab:old-seen} looks for this. On the tweets that stand in the corpus all encoders
+miss most of the offensive ones, also the four that were pre-trained on other texts. The two
+HelaBERT encoders miss fewer of them than these four, not more. We see no sign that they use
+the hint.
+
+Second, an encoder may read a text better if it was trained on it, and this may be the case
+here. With the default head \hbBase is 3.9 to 7.0 points ahead of the four other encoders on
+the tweets that stand in the corpus, but only between 0.5 points behind and 2.2 ahead on the
+other tweets. In SA and NHP nearly every article stands in the corpus, so that we cannot
+make this comparison there.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{2}{c}{\textbf{Macro F$_1$}} & \multicolumn{2}{c}{\textbf{Recall, off.}} & \multicolumn{2}{c}{\textbf{Recall, not off.}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+\textbf{Encoder} & seen & new & seen & new & seen & new \\
+\midrule
+\hbBase & 67.4 & 82.4 & 44.3 & 89.6 & 90.0 & 74.1 \\
+\hbSmall & 66.3 & 81.5 & 44.5 & 86.7 & 88.5 & 76.1 \\
+\midrule
+Sinhala-RoBERTa & 63.5 & 82.9 & 31.7 & 86.7 & 92.5 & 79.6 \\
+XLM-R-Base & 62.1 & 81.7 & 35.9 & 89.7 & 88.0 & 72.5 \\
+SinBERT-Large & 60.4 & 80.7 & 27.9 & 84.1 & 91.0 & 78.1 \\
+SinBERT-Small & 60.9 & 80.2 & 28.8 & 83.0 & 91.0 & 78.4 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{OLD with the default head: test tweets that stand in the pre-training corpus of the second generation (seen: 730 tweets of which at least half of the runs of 13 tokens occur there; 17\% are offensive) and the other tweets with at least 13 tokens (new: 1{,}090; 63\% are offensive), with the recall for offensive and for non-offensive tweets. Means over five runs (\hbBase 20, \hbSmall 10). Only the first two encoders were pre-trained on this corpus.}
+\label{tab:old-seen}
+\end{table}
+
+\citet{ranasinghe-etal-2025-sinhala} pre-trained their three encoders on the whole released
+corpus, which contains NSINA and the tweets too, so the same reservation applies to their
+scores. Comparisons with older or multilingual encoders on SA, OLD, and NHP should be read
+with this in mind. Comparisons between classification heads (Sections~\ref{sec:coattn}
+and~\ref{sec:dp-solved}) are not affected, because all heads are trained on the same
+encoder.
+
+% ================================================================
 \section{Dataset Details}
 \label{sec:appendix-datasets}
  
