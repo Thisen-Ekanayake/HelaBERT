@@ -328,6 +328,7 @@ names, HTML, and emoji (Appendix~\ref{sec:appendix-corpus}).
 \subsection{Tokenizer}
 \label{subsec:tokenizer}
 
+\paragraph{First generation.}
 Both models use a \textbf{SentencePiece Unigram} tokenizer
 \cite{kudo-richardson-2018-sentencepiece} with a vocabulary size of 32,000 and a
 character coverage of 99.95\%. The tokenizer is trained from scratch on
@@ -337,13 +338,58 @@ existing multilingual vocabulary. Operating directly on raw Unicode
 without word-boundary assumptions, it is well-suited to Sinhala's
 agglutinative morphology and complex script.
 
+\paragraph{Second generation.}
+The characters that a coverage of 99.95\% leaves out are not as rare as the number
+suggests. Among them are eleven Sinhala letters, such as those for \textit{pha},
+\textit{\=u}, \textit{au}, and \textit{ai}, and the colon, the apostrophe, the
+exclamation mark, the semicolon, and square brackets. In the new corpus, 14.3\% of the
+lines contain at least one token that is unknown to the first tokenizer
+(Table~\ref{tab:tokenizer}). The second tokenizer is trained on the same text and has
+the same vocabulary size, but a character coverage of 100\%. Of the 1.23 billion
+tokens of the whole corpus only 1{,}177 are unknown to it, and it needs no more tokens
+per word than the first one. The symbols \texttt{[CLS]}, \texttt{[SEP]}, and
+\texttt{[MASK]} replace the three pieces with the lowest scores, so the vocabulary
+still has 32{,}000 entries. Latin letters, emoji, and signs such as \texttt{@} remain
+unknown to both tokenizers, because both corpora were cleaned of them. This matters
+for tweets, where 7.0\% of all tokens are unknown even to the second tokenizer.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrr}
+\toprule
+\textbf{Property} & \textbf{First} & \textbf{Second} \\
+\midrule
+Vocabulary size & 32{,}000 & 32{,}000 \\
+Character coverage & 99.95\% & 100\% \\
+Start and end token & \texttt{<s>}, \texttt{</s>} & \texttt{[CLS]}, \texttt{[SEP]} \\
+Tokens per word, corpus & 1.32 & 1.32 \\
+\midrule
+Lines with an unknown token (\%), corpus & 14.3 & 0.0 \\
+Unknown tokens (\%), corpus & 0.57 & 0.00 \\
+\quad news articles and headlines (NHP) & 0.51 & 0.23 \\
+\quad news comments with article (SA) & 0.62 & 0.18 \\
+\quad sentence pairs (STS) & 0.06 & 0.02 \\
+\quad tweets (OLD) & 7.59 & 6.99 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{The tokenizers of the two generations. The corpus figures come from 219{,}072 lines spread evenly over the second-generation corpus, the others from the texts of four tasks of Sinhala-GLUE \cite{ranasinghe-etal-2025-sinhala}.}
+\label{tab:tokenizer}
+\end{table}
+
 % ----------------------------------------------------------------
 \subsection{Model Architectures}
 \label{subsec:model-arch}
 
 Both models follow the standard BERT encoder-only architecture
 \cite{devlin-etal-2019-bert} with MLM as the pre-training objective.
-Table~\ref{tab:arch} compares the two configurations.
+Table~\ref{tab:arch} compares the two configurations. The second generation uses the
+same two: \hbSmall is as large as HelaBERT-Small (23.3M parameters) and \hbBase as
+large as HelaBERT-Large (110.7M). Differences between two models of the same size
+therefore come from the data, the tokenizer, and the training, not from the
+architecture.
 
 \begin{table}[!htbp]
 \centering
@@ -367,7 +413,8 @@ Attention dropout      & 0.1         & 0.1         \\
 \bottomrule
 \end{tabular}%
 }
-\caption{Architecture comparison between HelaBERT-Small and HelaBERT-Large.}
+\caption{Architecture comparison between HelaBERT-Small and HelaBERT-Large.
+\hbSmall has the architecture of HelaBERT-Small, and \hbBase that of HelaBERT-Large.}
 \label{tab:arch}
 \end{table}
 
@@ -375,18 +422,46 @@ Attention dropout      & 0.1         & 0.1         \\
 At each step, 15\% of non-padding tokens are selected: 80\% replaced with
 \texttt{[MASK]}, 10\% with a random token, and 10\% left unchanged.
 Cross-entropy loss is computed only over masked positions; unmasked
-positions are assigned label $-100$ and excluded.
+positions are assigned label $-100$ and excluded. The second generation selects whole
+words instead of single tokens: all pieces of a selected word are predicted, and
+\texttt{[CLS]}, \texttt{[SEP]}, and unknown tokens are never selected. Neither
+generation has a next-sentence objective. The final state of the first token is thus
+not trained for any purpose of its own before fine-tuning, which matters for the
+classification heads of Sections~\ref{sec:cls-head} and~\ref{sec:coattn}.
 
 % ----------------------------------------------------------------
 \subsection{Pre-training Configuration}
 \label{subsec:pretraining-config}
 
+\paragraph{First generation.}
 Both models were pre-trained using the HuggingFace \texttt{Trainer} API
 \cite{wolf-etal-2020-transformers} with a custom \texttt{SimpleMLMCollator}
 applying masking per batch at runtime.\footnote{\small Pre-training code:
 \url{https://anonymous.4open.science/r/HelaBERT-Train}. Code was developed
 with assistance from Claude Code (Anthropic).} Full hyperparameters are listed in
 Table~\ref{tab:pretrain-config} (Appendix~\ref{sec:appendix-hyperparams}).
+The text is cut into windows that overlap by half. The windows of HelaBERT-Small are
+256 consecutive tokens, with an end token after every line of the corpus and no start
+token; the windows of HelaBERT-Large begin with the start token \texttt{<s>}, continue
+with 510 tokens of text, and end with \texttt{</s>}. The windows are divided at random
+into training (90\%) and validation windows (10\%).
+
+\paragraph{Second generation.}
+Each window consists of \texttt{[CLS]}, 510 tokens of text, and \texttt{[SEP]}. Lines
+are joined in the order of the corpus, in which lines of one document follow each
+other, so that a window usually shows connected text. Two things differ from the first
+generation. First, windows do not overlap. Second, the corpus is divided before it is
+cut into windows: it is split into blocks of 1{,}000 consecutive lines, and of every 200
+successive blocks one goes to the validation set and one to the test set. The held-out
+text therefore covers all sources evenly, and no window shares lines with a window of
+another set. This gives 2{,}379{,}141 windows for training (1.21 billion tokens),
+12{,}039 for validation, and 12{,}199 for testing. Training uses AdamW
+\cite{loshchilov-hutter-2019-decoupled} with $\beta_1 = 0.9$, $\beta_2 = 0.999$,
+$\epsilon = 10^{-6}$, and gradients clipped to norm 1, for 20 epochs with batches of 256
+windows, which are 185{,}880 steps. The learning rate rises linearly to $10^{-4}$ during
+the first 5\% of the steps and then falls linearly to zero. The masks of the training
+windows are drawn anew in every epoch; those of the held-out windows are fixed, so that
+losses at different steps are comparable.
 \begin{comment}
 \begin{table}[!htbp]
 \centering
@@ -1250,36 +1325,40 @@ combination with larger model architectures.
 \label{sec:appendix-hyperparams}
  
 Table~\ref{tab:pretrain-config} lists the full set of pre-training
-hyperparameters for HelaBERT-Small and HelaBERT-Large, referenced in
-Section~\ref{subsec:pretraining-config}.
+hyperparameters for the two models of the first generation and the two of the
+second, referenced in Section~\ref{subsec:pretraining-config}.
  
-\begin{table}[!htbp]
+\begin{table*}[!htbp]
 \centering
 \small
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{lll}
+\begin{tabular}{lllll}
 \toprule
-\textbf{Hyperparameter} & \textbf{Small} & \textbf{Large} \\
+& \multicolumn{2}{c}{\textbf{First generation}} & \multicolumn{2}{c}{\textbf{Second generation}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Hyperparameter} & \textbf{Small} & \textbf{Large} & \textbf{\hbSmall} & \textbf{\hbBase} \\
 \midrule
-Sequence length             & 256 (stride 128) & 512             \\
-Total training samples      & $\sim$7.4M       & $\sim$4.3M      \\
-Train / validation split    & 90\% / 10\%      & 90\% / 10\%     \\
-MLM probability             & 15\%             & 15\%            \\
-Per-device batch size       & 32               & 256             \\
-Gradient accumulation steps & 8                & 1               \\
-Effective batch size        & 256              & 256             \\
-Learning rate               & $1\times10^{-4}$ & $1\times10^{-4}$\\
-LR scheduler                & Cosine           & Cosine          \\
-Warmup ratio                & 5\%              & 10\%            \\
-Weight decay                & 0.01             & 0.01            \\
-Epochs                      & 2                & 6               \\
-Mixed precision             & FP16             & BF16            \\
+Tokens per window & 256 & 512 & 512 & 512 \\
+Distance between windows & 128 & 256 & 510 & 510 \\
+Windows & $\sim$7.4M & $\sim$4.3M & 2{,}403{,}379 & 2{,}403{,}379 \\
+Train / validation / test & 90 / 10 / 0\% & 90 / 10 / 0\% & 99 / 0.5 / 0.5\% & 99 / 0.5 / 0.5\% \\
+Division & windows, random & windows, random & blocks of lines & blocks of lines \\
+MLM probability & 15\% & 15\% & 15\% & 15\% \\
+Masked units & tokens & tokens & whole words & whole words \\
+Per-device batch size & 32 & 256 & 32 & 8 \\
+Gradient accumulation steps & 8 & 1 & 8 & 32 \\
+Effective batch size & 256 & 256 & 256 & 256 \\
+Peak learning rate & $1\times10^{-4}$ & $1\times10^{-4}$ & $1\times10^{-4}$ & $1\times10^{-4}$ \\
+LR scheduler & Cosine & Cosine & Linear & Linear \\
+Warmup ratio & 5\% & 10\% & 5\% & 5\% \\
+Weight decay & 0.01 & 0.01 & 0.01 & 0.01 \\
+Epochs & 2 & 6 & 20 & 20 \\
+Steps & $\sim$52{,}000 & $\sim$90{,}700 & 185{,}880 & 185{,}880 \\
+Mixed precision & FP16 & BF16 & BF16 & BF16 \\
 \bottomrule
-\end{tabular}%
-}
-\caption{Pre-training hyperparameters for HelaBERT-Small and HelaBERT-Large.}
+\end{tabular}
+\caption{Pre-training hyperparameters of the four HelaBERT models.}
 \label{tab:pretrain-config}
-\end{table}
+\end{table*}
 
 % ================================================================
 \section{Corpus of the Second Generation}
