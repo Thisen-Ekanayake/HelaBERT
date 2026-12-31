@@ -204,14 +204,23 @@ representations.
 \section{HelaBERT Pre-training}
 \label{sec:pretraining}
 
-We pre-train two models --- HelaBERT-Small and HelaBERT-Large --- sharing
+We pre-train HelaBERT in two generations. The \textbf{first generation} consists
+of two models --- HelaBERT-Small and HelaBERT-Large --- sharing
 the same corpus, tokenizer, and MLM objective, but differing in
-architecture scale and training configuration.
+architecture scale and training configuration. The \textbf{second generation},
+\hbSmall and \hbBase, keeps these two architectures and renews everything around
+them: a larger corpus that is cleaned more thoroughly, a tokenizer that knows every
+character of this corpus, inputs framed by \texttt{[CLS]} and \texttt{[SEP]} in both pre-training and fine-tuning,
+masking of whole words, and more passes over the data. \hbBase has exactly the
+architecture of HelaBERT-Large; it is named after its size class, which is that of
+BERT-base. Each subsection first describes the first generation and then what
+changed in the second.
 
 % ----------------------------------------------------------------
 \subsection{Pre-training Data}
 \label{subsec:pretraining-data}
 
+\paragraph{First generation.}
 HelaBERT-Small was pre-trained on approximately \textbf{900 million tokens} and HelaBERT-Large on approximately \textbf{1.1 billion tokens} of Sinhala text sourced from three corpora:
 
 \begin{itemize}
@@ -224,15 +233,96 @@ HelaBERT-Small was pre-trained on approximately \textbf{900 million tokens} and 
         data.
 \end{itemize}
 
+\paragraph{Second generation.}
+\hbSmall and \hbBase share a corpus of 28.5 million lines, 929 million words, and
+\textbf{1.23 billion tokens} (Table~\ref{tab:corpus}). It has two parts.
+\textbf{Part~A} is the corpus of HelaBERT-Large after the new cleaning described in
+Section~\ref{subsec:preprocessing}. Cleaning leaves 19.8 of its 26.6 million lines
+and 0.74 of its 1.07 billion tokens; nearly all removed lines are copies of others.
+\textbf{Part~B} is taken from the 1.5-billion-token Sinhala corpus released by
+\citet{ranasinghe-etal-2025-sinhala}, which joins web text from HPLT~2.0
+\cite{burchell-etal-2025-expanded} and a second web crawl with news from NSINA
+\cite{hettiarachchi-etal-2024-nsina}, the mixed-genre corpus SinMin
+\cite{upeksha2015corpus}, a decade of Facebook posts
+\cite{wijeratne-desilva-2020-sinhala}, and tweets from SemiSOLD
+\cite{ranasinghe-etal-2024-sold}. After cleaning it has 17.5 million lines, but
+49.9\% of them are already in part~A, so that we add only the 8.7 million lines
+that are not (Table~\ref{tab:corpus-overlap}, Appendix~\ref{sec:appendix-corpus}).
+The two parts together have 67\% more tokens than part~A alone and contain no line
+twice. NSINA is licensed for non-commercial use under the same terms
+(CC BY-NC-SA~4.0), which has to be kept in mind when the models are used.
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Source} & \textbf{Lines} & \textbf{Words} & \textbf{Tokens} & \textbf{\%} \\
+\midrule
+\multicolumn{5}{l}{\textit{Part A: first corpus, cleaned again}} \\
+Custom Sinhala Corpus & 8.26 & 139.2 & 170.1 & 13.8 \\
+MADLAD-400, CulturaX & 10.15 & 348.2 & 466.0 & 37.9 \\
+Web text, source unknown & 1.35 & 71.4 & 101.1 & 8.2 \\
+\textbf{Part A} & \textbf{19.76} & \textbf{558.9} & \textbf{737.3} & \textbf{59.9} \\
+\midrule
+\multicolumn{5}{l}{\textit{Part B: lines that part A does not have}} \\
+HPLT 2.0 (web) & 5.70 & 184.7 & 251.3 & 20.4 \\
+CulturaX/FineWeb2$^\dagger$ (web) & 1.47 & 51.3 & 69.3 & 5.6 \\
+NSINA (news) & 0.77 & 64.0 & 78.8 & 6.4 \\
+SinMin (mixed genres) & 0.56 & 65.2 & 86.5 & 7.0 \\
+Facebook posts & 0.17 & 3.9 & 4.5 & 0.4 \\
+SemiSOLD (tweets) & 0.08 & 1.6 & 2.3 & 0.2 \\
+\textbf{Part B} & \textbf{8.75} & \textbf{370.6} & \textbf{492.7} & \textbf{40.1} \\
+\midrule
+\textbf{Both parts} & \textbf{28.51} & \textbf{929.5} & \textbf{1{,}230.0} & \textbf{100.0} \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Pre-training corpus of the second generation, in millions of lines, words, and tokens of the first tokenizer, with the share of all tokens. The lines of part~A are assigned to their source by comparing them with the source files; lines found in the Custom Sinhala Corpus and in a web corpus are counted for the former. $^\dagger$The released corpus labels these texts CulturaX, its description lists FineWeb2 \cite{penedo-etal-2025-fineweb2}.}
+\label{tab:corpus}
+\end{table}
+
 % ----------------------------------------------------------------
 \subsection{Data Preprocessing}
 \label{subsec:preprocessing}
+\paragraph{First generation.}
 Raw text was NFC-normalized, invisible Unicode characters removed (retaining
 ZWJ/ZWNJ for Sinhala ligature rendering), and lines lacking Sinhala script or fewer than five characters discarded. Non-Sinhala
 characters were stripped, preserving ASCII digits, punctuation, and ZWJ/ZWNJ.
 Repeated punctuation, extra whitespace, unmatched brackets, and date-like
 numeric patterns were then normalized before tokenization with the SentencePiece
 Unigram model described below.
+
+\paragraph{Second generation.}
+A count over all 26.6 million lines of the corpus of HelaBERT-Large showed what this
+pipeline had left behind (Table~\ref{tab:cleaning},
+Appendix~\ref{sec:appendix-corpus}). Of all lines, 21.4\% were exact copies of
+earlier ones. Many words also occurred in several encodings that look alike on the
+screen but are different words for a tokenizer: 6.1\% of the lines had a zero-width
+joiner (ZWJ) in a place where it has no function, and 3.9\% spelled a conjunct in the
+order of legacy fonts. The second pipeline therefore repairs the spelling as well:
+
+\begin{itemize}
+  \item \textbf{Joiners.} In a conjunct, the ZWJ stands between the sign
+        \textit{al-lakuna} and the second consonant. A ZWJ in any other place is
+        removed, and conjuncts in legacy order are rewritten together with their
+        vowel sign. Whether a word is spelled with or without the ZWJ is not decided
+        by a rule but by the spelling that is more frequent in the corpus and in a
+        separately verified word list.
+  \item \textbf{Damage by legacy fonts.} Vowel signs typed before their consonant,
+        stacked signs, and doubled signs are repaired. Lines whose encoding cannot
+        be repaired are dropped.
+  \item \textbf{Punctuation.} Spaces before punctuation marks, repeated marks, and
+        empty brackets are removed, and missing spaces after marks are added where
+        the mark cannot belong to an abbreviation.
+  \item \textbf{Copies.} Lines are compared by their Sinhala letters and digits only,
+        within a source and between sources, and only the first copy is kept.
+\end{itemize}
+
+\noindent Part~B needs further steps, among them the recovery of news articles that
+had been decoded with a wrong character set, and the removal of web addresses, user
+names, HTML, and emoji (Appendix~\ref{sec:appendix-corpus}).
 
 % ----------------------------------------------------------------
 \subsection{Tokenizer}
@@ -1189,6 +1279,103 @@ Mixed precision             & FP16             & BF16            \\
 }
 \caption{Pre-training hyperparameters for HelaBERT-Small and HelaBERT-Large.}
 \label{tab:pretrain-config}
+\end{table}
+
+% ================================================================
+\section{Corpus of the Second Generation}
+\label{sec:appendix-corpus}
+
+This appendix completes Sections~\ref{subsec:pretraining-data}
+and~\ref{subsec:preprocessing}.
+
+\paragraph{Cleaning.}
+Table~\ref{tab:cleaning} counts the problems of the first corpus before and after the
+second pipeline. The pipeline changes 4.6 million lines and removes 25.6\% of all
+lines: 24.1\% as copies, 0.7\% because they consist mostly of digits and signs,
+0.4\% because their encoding cannot be repaired, 0.3\% because they contain no Sinhala
+letter, and less than 0.03\% as too short or as page furniture that is repeated at
+least 1{,}000 times. What remains is mostly not an error. Headlines have no final
+punctuation mark, a quotation can begin on one line and end on the next, and we add
+no space after a full stop that may belong to an abbreviation.
+
+\paragraph{Additional steps for part~B.}
+(i)~Some news articles of NSINA had been decoded with a wrong character set; their
+original bytes are restored. (ii)~Web addresses, e-mail addresses, user names,
+hashtags, HTML, and emoji are removed. The first corpus contains no Latin script, so
+lines with more than 30\% Latin letters are dropped and Latin words in other lines
+are removed. (iii)~Paragraphs of more than 150 words are split at the ends of
+sentences. (iv)~Ellipses are replaced by full stops, and syllables that had been cut
+off from their word are joined to it again if the joined word is attested. (v)~Lines
+with fewer than five words or five tokens are dropped (7.1 million, mostly short
+posts), and so are lines with fewer than eight words and no final punctuation mark
+(3.2 million, mostly headlines and captions). Two sources, HPLT~2.0 and the Facebook
+posts, had lost their joiners before they were published: only 1.0\% and 0.8\% of the
+words that can take a ZWJ have one. If these sources take part in the vote on the
+spelling, the broken spelling wins, and 28.5\% of all lines lack a joiner that they
+need. We therefore let only the other sources vote, after which 0.2\% of the lines
+do.
+
+\paragraph{Overlap.}
+Table~\ref{tab:corpus-overlap} shows how much of each source is new. Of the web crawls,
+42\% and 74\% of the lines are already in part~A, since all of them draw on Common
+Crawl. SinMin and the two collections of social media are almost
+entirely new.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{2}{c}{\textbf{First corpus}} & \multicolumn{2}{c}{\textbf{Part A}} & \multicolumn{2}{c}{\textbf{Parts A and B}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+\textbf{Lines with \ldots} & Lines & \% & Lines & \% & Lines & \% \\
+\midrule
+the text of an earlier line & 5{,}696{,}409 & 21.4 & 0 & 0.0 & 0 & 0.0 \\
+the same letters and digits as an earlier line & 6{,}502{,}889 & 24.5 & 0 & 0.0 & 0 & 0.0 \\
+\midrule
+a ZWJ in a place where it has no function & 1{,}613{,}243 & 6.1 & 1{,}884 & 0.0 & 3{,}305 & 0.0 \\
+a conjunct in the order of legacy fonts & 1{,}047{,}273 & 3.9 & 0 & 0.0 & 0 & 0.0 \\
+a conjunct without its ZWJ$^\ast$ & 536{,}388 & 2.0 & 16{,}863 & 0.1 & 33{,}144 & 0.1 \\
+stacked vowel signs & 316{,}143 & 1.2 & 0 & 0.0 & 0 & 0.0 \\
+a word that starts with a vowel sign & 116{,}450 & 0.4 & 0 & 0.0 & 0 & 0.0 \\
+a vowel sign typed before its consonant & 81{,}499 & 0.3 & 0 & 0.0 & 0 & 0.0 \\
+other invisible characters & 40{,}643 & 0.2 & 0 & 0.0 & 0 & 0.0 \\
+\midrule
+a space before a punctuation mark & 1{,}357{,}053 & 5.1 & 0 & 0.0 & 33{,}977 & 0.1 \\
+no space after a punctuation mark & 1{,}028{,}774 & 3.9 & 342{,}498 & 1.7 & 800{,}470 & 2.8 \\
+a quotation mark or bracket left open & 632{,}989 & 2.4 & 476{,}781 & 2.4 & 801{,}070 & 2.8 \\
+no punctuation mark at the end & 4{,}542{,}862 & 17.1 & 3{,}092{,}195 & 15.6 & 4{,}902{,}675 & 17.2 \\
+\midrule
+All lines (millions) & 26.56 & & 19.76 & & 28.51 & \\
+Words (millions) & 805.3 & & 558.9 & & 929.5 & \\
+Tokens (millions) & 1{,}074.7 & & 737.3 & & 1{,}230.0 & \\
+\bottomrule
+\end{tabular}
+\caption{Problems in the first corpus, in its cleaned version (part~A), and in the whole corpus of the second generation, counted over all lines. ZWJ: zero-width joiner. $^\ast$Words whose spelling with the joiner is the dominant one in a separately verified word list.}
+\label{tab:cleaning}
+\end{table*}
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Source} & \textbf{Cleaned lines} & \textbf{In part A (\%)} & \textbf{New lines} \\
+\midrule
+HPLT 2.0 & 9{,}792{,}959 & 41.8 & 5{,}700{,}666 \\
+CulturaX/FineWeb2 & 5{,}573{,}296 & 73.6 & 1{,}471{,}428 \\
+NSINA & 1{,}288{,}917 & 40.5 & 766{,}569 \\
+SinMin & 558{,}397 & 0.1 & 557{,}751 \\
+Facebook posts & 176{,}258 & 3.7 & 169{,}793 \\
+SemiSOLD & 83{,}164 & 0.1 & 83{,}112 \\
+\midrule
+All & 17{,}472{,}991 & 49.9 & 8{,}749{,}319 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{What each source of part~B adds to part~A. Lines are compared by their Sinhala letters and digits.}
+\label{tab:corpus-overlap}
 \end{table}
 
 % ================================================================
