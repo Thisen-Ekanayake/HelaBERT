@@ -3294,19 +3294,55 @@ more where a language has few datasets and each of them is small.
 \section{Limitations}
 \label{sec:limitations}
 
-Both HelaBERT models are monolingual and do not support cross-lingual
-transfer. The SentencePiece tokenizer requires manual loading via the
+\paragraph{Models.}
+All HelaBERT models are monolingual and do not support cross-lingual transfer. The
+SentencePiece tokenizer of the first generation requires manual loading via the
 \texttt{sentencepiece} library and is not compatible with the HuggingFace
-\texttt{AutoTokenizer} API out of the box. HelaBERT-Small was pre-trained
-on 256-token windows despite a 512-token positional limit; performance on
-sequences longer than 256 tokens is therefore untested. The web-crawled
-pre-training corpus may retain noise not fully removed by preprocessing
-and skews toward formal written Sinhala, potentially underrepresenting
-dialectal and colloquial registers. The Custom Sinhala Corpus used for pre-training cannot be redistributed due to its proprietary license, limiting full reproduction of the pre-training process from scratch, although this does not affect reproduction of the reported fine-tuning results using the publicly released pre-trained checkpoints. The dual pooling classification head is evaluated only on
-the two HelaBERT backbones, so whether its gains transfer to other
-Sinhala or multilingual encoders remains untested. Finally, downstream evaluation is
-restricted to text classification; sequence labelling, question answering,
-and generative tasks are left to future work.
+\texttt{AutoTokenizer} API out of the box; the second generation comes with a tokenizer
+class for this API (Section~\ref{subsec:finetune-v2}). HelaBERT-Small was pre-trained on
+256-token windows despite a 512-token positional limit, so that positions beyond 256 were
+never trained; this concerns SA and NHP in particular, where the average input is longer
+than that. The second generation has two sizes only. The best published encoders for Sinhala
+are more than three times as large as \hbBase and remain ahead of it on Sinhala-GLUE, except
+on OLD, where all four are level.
+
+\paragraph{Pre-training data.}
+The web-crawled pre-training corpora may retain noise not fully removed by preprocessing and
+skew toward formal written Sinhala, potentially underrepresenting dialectal and colloquial
+registers. The Custom Sinhala Corpus used for pre-training cannot be redistributed due to
+its proprietary license, limiting full reproduction of the pre-training process from
+scratch, although this does not affect reproduction of the reported fine-tuning results
+using the publicly released pre-trained checkpoints. It is also a part of the second corpus,
+which moreover contains news under a licence that excludes commercial use
+(Section~\ref{subsec:pretraining-data}). We removed copies of lines but not near copies, and
+no evaluation texts. Most articles of SA and NHP and 40\% of the tweets of OLD stand in the
+corpus of the second generation, more often the non-offensive tweets than the offensive
+ones. We find no sign that the encoders use this hint, but on these tasks they may owe a
+part of their lead over older and multilingual encoders to texts that they have seen before
+(Appendix~\ref{sec:appendix-overlap}).
+
+\paragraph{Evaluation.}
+The benchmark tasks have one test part each, and our scores are means over five to forty
+runs, whereas the published ones are single values. We could not run the three large Sinhala
+encoders ourselves. The two generations were trained with different protocols on the first
+four tasks, and the first was run on Sinhala-GLUE without the start and separator tokens
+that HelaBERT-Large knows, so the comparisons between the generations are approximate. Our
+scores on OTD are not comparable with the published ones (Appendix~\ref{sec:appendix-glue}).
+
+\paragraph{Classification heads.}
+The gains of the first dual pooling head on the first generation do not carry over to the
+second. The solved head was designed on the development splits of two encoders, \hbSmall and
+\hbBase; it was then fixed and tested on four others. All experiments are on Sinhala and on
+at most about 19{,}000 training texts. Most of its lead comes from one task, STS; without
+this task the lead over the usual heads on \hbBase is not significant. Its attention queries
+and its classifier are fitted to all training rows at once, so the views of all rows have to
+fit into memory, and pairs of texts take 1.5 to 2.3 times as long to train as with the
+standard head. It classifies whole texts and does not apply to sequence labelling.
+
+\paragraph{Tasks.}
+Downstream evaluation covers text classification, textual similarity, and, with the default
+head, two sequence labelling tasks. Question answering, parsing, and generative tasks are
+left to future work.
 
 % ================================================================
 \section{Conclusion}
