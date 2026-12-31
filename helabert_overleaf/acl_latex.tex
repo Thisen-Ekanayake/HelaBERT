@@ -4174,6 +4174,105 @@ all & 71.50 & \textbf{83.18} & 75.01 & \textbf{70.97} & \textbf{75.17} &  \\
 \label{tab:dp-intermediate-enc}
 \end{table}
 
+% ================================================================
+\section{How the Solved Head Is Computed}
+\label{sec:appendix-solve}
+
+Figure~\ref{fig:dp-algorithm} gives the complete procedure of Section~\ref{subsec:dp-start}.
+It sees the training rows of a run and nothing else. The temperature $t = 0.05$ of the soft
+match, the two rounds, and the grid of penalties are the same for all tasks and encoders.
+
+\begin{figure*}[!htbp]
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}r@{\hspace{0.7em}}X@{}}
+\toprule
+\multicolumn{2}{@{}p{\textwidth}@{}}{\textbf{\textsc{Solve}}: training rows $i = 1, \dots, n$ with targets $\mathbf{T}$ (one-hot labels or scores), streams $j$, classes $k$; for regression $k = 1, 2$ stand for higher and lower} \\
+\midrule
+1 & Run the encoder over the training rows. Store $\mathbf{z}_i = [\mathbf{c};\ \mathbf{m}_j \text{ for all } j]$ of every row, and for every stream the covariance $\mathbf{S}_j$ of its token vectors around the mean of their own text. \\
+2 & $(\mathbf{W}, \mathbf{b}, \mathbf{E}, \mathbf{G}) \leftarrow \textsc{Ridge}(\mathbf{z}, \mathbf{T})$ with the penalty of the lowest leave-one-out loss. \\
+3 & For all $j$, $k$: $\boldsymbol{\delta}_{jk} \leftarrow$ weights of class $k$ on $\mathbf{m}_j$ minus their average over the classes. For regression $\boldsymbol{\delta}_{j1}$ is the weight vector and $\boldsymbol{\delta}_{j2} = -\boldsymbol{\delta}_{j1}$. In the same way $\boldsymbol{\delta}_{jk}^{(-i)}$ from the weights without row $i$, $\mathbf{W} - \mathbf{e}_i \mathbf{g}_i^{\top}$. \\
+4 & $\mathbf{q}_{jk} \leftarrow \boldsymbol{\delta}_{jk} \big/ \bigl(\boldsymbol{\delta}_{jk}^{\top} \mathbf{S}_j\, \boldsymbol{\delta}_{jk}\bigr)^{1/2}$, and $\mathbf{q}_{jk}^{(-i)}$ from $\boldsymbol{\delta}_{jk}^{(-i)}$ with the same formula. \\
+5 & For round $r = 1, 2$: \\
+6 & \hspace{1.2em}Run the encoder over the training rows. Store $\mathbf{f}_i = [\mathbf{c};\ \mathbf{m}_j;\ \mathbf{a}_{jk} \text{ for all } j, k]$, where row $i$ is read with the queries $\mathbf{q}_{jk}^{(-i)}$. \\
+7 & \hspace{1.2em}$(\mathbf{W}, \mathbf{b}, \mathbf{E}, \mathbf{G}) \leftarrow \textsc{Ridge}(\mathbf{f}, \mathbf{T})$ with the penalty of the one-standard-error rule. \\
+8 & \hspace{1.2em}If the leave-one-out loss is the lowest so far, keep the queries $\mathbf{q}_{jk}$, $\mathbf{W}$, $\mathbf{b}$, and the mean and scale of every feature. \\
+9 & \hspace{1.2em}If $r = 1$: $\boldsymbol{\delta}_{jk} \leftarrow$ weights of class $k$ on its own view $\mathbf{a}_{jk}$ minus the average of the other classes' weights on it; likewise $\boldsymbol{\delta}_{jk}^{(-i)}$; then step 4. \\
+10 & Fix everything that was kept. From here on only the encoder is trained. \\
+\midrule
+\multicolumn{2}{@{}p{\textwidth}@{}}{\textbf{\textsc{Ridge}}: features $\mathbf{X}$ of $n$ rows and $D$ columns, targets $\mathbf{T}$ with column means $\bar{\mathbf{t}}$} \\
+\midrule
+a & Standardise the columns of $\mathbf{X}$. Eigenvectors $\mathbf{U}$ and eigenvalues $\omega_l$ of $\mathbf{X}\mathbf{X}^{\top}$, from the smaller of $\mathbf{X}\mathbf{X}^{\top}$ and $\mathbf{X}^{\top}\mathbf{X}$. \\
+b & For each of the 15 penalties $\lambda / D = 10^{-2}, 10^{-1.5}, \dots, 10^{5}$: outputs $\mathbf{s}_i = \bar{\mathbf{t}} + \sum_l U_{il}\, \frac{\omega_l}{\omega_l + \lambda}\, \mathbf{u}_l^{\top}(\mathbf{T} - \bar{\mathbf{t}})$, leverages $H_{ii} = \frac{1}{n} + \sum_l U_{il}^2\, \frac{\omega_l}{\omega_l + \lambda}$, and leave-one-out outputs $\mathbf{s}_i^{(-i)} = (\mathbf{s}_i - H_{ii}\, \mathbf{t}_i) / (1 - H_{ii})$. \\
+c & Loss of row $i$: the squared error of $\mathbf{s}_i^{(-i)}$; with classes the log loss of $a\, \mathbf{s}_i^{(-i)} + \mathbf{b}_0$, with the slope $a > 0$ and the intercepts $\mathbf{b}_0$ that make its mean lowest. \\
+d & Penalty: the one with the lowest mean loss, or (one-standard-error rule) the largest one whose mean loss is within one standard error of the lowest. \\
+e & Return the weights $a\, (\mathbf{T} - \bar{\mathbf{t}})^{\top} \mathbf{X} (\mathbf{X}^{\top}\mathbf{X} + \lambda \mathbf{I})^{-1}$ with their intercept, $\mathbf{e}_i = \mathbf{t}_i - \mathbf{s}_i^{(-i)}$, and $\mathbf{g}_i = a\, (\mathbf{X}^{\top}\mathbf{X} + \lambda \mathbf{I})^{-1} \mathbf{x}_i$ ($a = 1$ for regression). \\
+\bottomrule
+\end{tabularx}
+\caption{The complete procedure that computes our head. A pair of texts has six streams, two of token states and four of token relations; a single text has one.}
+\label{fig:dp-algorithm}
+\end{figure*}
+
+\paragraph{Why least squares.}
+Ridge regression on one-hot labels has a closed form and an exact leave-one-out solution,
+and without a penalty its weights span the directions of linear discriminant analysis. Its
+outputs are not log-probabilities, so the chosen classifier is rescaled with one slope and
+one intercept per class, fitted on the leave-one-out outputs. The slope has to be positive:
+the mean of a class without row $i$ is anti-correlated with the label of row $i$, and a free
+sign could exploit this.
+
+\paragraph{The intercept.}
+The leverage $H_{ii}$ contains the $\frac{1}{n}$ of the intercept, so leaving out a row also
+refits the intercept. This matters when there are more features than rows. If the features
+were centred once and the intercept kept, the centred rows would sum to zero, and the other
+rows would give away the label of the row that was left out.
+
+\paragraph{Memory and time.}
+With more features than rows we decompose the $n \times n$ matrix
+$\mathbf{X}\mathbf{X}^{\top}$, and the two largest objects are the features and
+$\mathbf{G}$, each with $n \times D$ numbers. In the largest case, SA with \hbBase, this is
+0.7 gigabytes each in single precision; the decomposition uses double precision. On one RTX
+4060, solving the head takes between 4 seconds (OLD) and 45 seconds (NHP) with \hbSmall.
+
+\begin{table*}[!htbp]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrrrrrrrr}
+\toprule
+& & & \multicolumn{6}{c}{\textbf{\hbSmall}} & \multicolumn{6}{c}{\textbf{\hbBase}} \\
+\cmidrule(lr){4-9}\cmidrule(l){10-15}
+\textbf{Task} & $n$ & const. & $D$ & $\lambda/D$ & $\bar{H}_{ii}$ & means & round 1 & round 2 & $D$ & $\lambda/D$ & $\bar{H}_{ii}$ & means & round 1 & round 2 \\
+\midrule
+News Category & 2{,}596 & 154.9 & 2{,}688 & 1 & 0.148 & 42.2 & 39.8 & 37.1 & 5{,}376 & 1 & 0.179 & 38.8 & 36.0 & 34.0 \\
+News Source & 19{,}011 & 217.1 & 4{,}224 & 3.2 & 0.041 & 117.7 & 113.3 & 111.9 & 8{,}448 & 3.2 & 0.054 & 117.6 & 112.3 & 110.9 \\
+Sentiment & 2{,}049 & 107.4 & 1{,}920 & 31.6 & 0.022 & 74.3 & 73.8 & 73.1 & 3{,}840 & 10 & 0.053 & 74.5 & 72.8 & 72.5 \\
+Writing Style & 10{,}008 & 134.2 & 2{,}304 & 0.3 & 0.082 & 8.3 & 7.7 & 6.5 & 4{,}608 & 1 & 0.089 & 7.8 & 6.5 & 6.0 \\
+\midrule
+SA & 5{,}619 & 106.7 & 15{,}744 & 3.2 & 0.133 & 71.7 & 69.3 & 69.5 & 31{,}488 & 3.2 & 0.140 & 66.7 & 64.7 & 64.5 \\
+OLD & 6{,}000 & 68.1 & 1{,}536 & 10 & 0.028 & 47.9 & 41.5 & 40.9 & 3{,}072 & 10 & 0.036 & 44.7 & 38.8 & 38.1 \\
+NHP & 6{,}292 & 63.7 & 11{,}904 & 10 & 0.050 & 52.9 & 52.0 & 50.7 & 23{,}808 & 10 & 0.053 & 50.9 & 49.8 & 48.8 \\
+STS & 3{,}197 & 77.0 & 11{,}904 & 1 & 0.263 & 34.2 & 31.3 & 30.1 & 23{,}808 & 1 & 0.309 & 31.0 & 29.3 & 28.6 \\
+\bottomrule
+\end{tabular}%
+}
+\caption{What the solver chooses. $n$: training rows; const.: loss of the best constant prediction; $D$: features; $\lambda/D$: ridge penalty of the kept round (median); $\bar{H}_{ii}$: mean leverage; means, round 1, round 2: leave-one-out loss of the classifier on $\mathbf{c}$ and the means and of the full head after each round. Losses are log losses times 100, for STS squared errors times 1{,}000. Means over five splits for the first four tasks, over ten (\hbSmall) and twenty (\hbBase) development splits for the others.}
+\label{tab:dp-solver}
+\end{table*}
+
+\paragraph{What the solver chooses.}
+Table~\ref{tab:dp-solver} shows the choices for our two encoders. The penalty hardly depends
+on the split: in 27 of the 32 combinations of encoder and task in our records (six encoders)
+it is the same in every run, and it always lies between $0.3\,D$ and $32\,D$, far from the
+ends of the grid. The full head has a lower leave-one-out loss than the classifier on the
+means in every row of the table, by 2 to 23\%, although its penalty follows the
+one-standard-error rule and that of the means does not. The second round is kept in every
+run, with two exceptions: SA with our own encoders (kept in 1 of 10 runs with \hbSmall and
+in 13 of 20 with \hbBase) and NHP with SinBERT-Small (kept in none of 5). The leverage shows
+how much of the label a fit gives back to its own row, which the encoder then does not see
+as an error: 26 to 43\% on STS over the six encoders, where the rows are few and the texts
+short, and at most 18\% on all other tasks.
+
 \section{GPT-4o-mini Few-Shot Baseline}
 \label{sec:appendix-gpt}
 
