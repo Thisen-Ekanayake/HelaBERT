@@ -6,7 +6,8 @@
 Primary: macro F1 (x100) of the model after the last epoch, mean +/- std over the splits, and paired differences ref - other with a
 t-interval corrected for overlapping training sets (Nadeau and Bengio 2003: variance s^2 (1/k + n_test / n_train)), Holm over all
 rows of a comparison; then the mean over the tasks of an encoder, taken per seed and tested in the same way. `start` is the closed-form
-start before any training. Secondary: the same runs under the paper's reporting rule, the best epoch of the best seed by test macro F1.
+start before any training. Secondary: the same runs with the best epoch of the best seed, both picked by test macro F1
+(looser than the paper, which picks only the seed that way and the epoch on a fifth of the training file).
 --epochs N: the runs of lab.py --paper --epochs N instead (ablation_plan.md 8.12); --full A: also --ref after N epochs minus A after all.
 A run that collapsed (one class for every test text) counts like every other; the comparisons it touches are shown once more without its seed (8.17)."""
 import argparse
@@ -117,7 +118,7 @@ def main():
         compare(h, R, f"{name(a.ref)} − {name(h)}")
     for h in a.full:
         compare(h, full, f"{name(a.ref)} after {a.epochs} epoch{'s' * (a.epochs > 1)} − {name(h)} after all")
-    print("\nUnder the paper's rule (best epoch of the best seed, chosen by test score; not evidence):\n")
+    print("\nWith the best epoch of the best seed, both picked by test score (looser than the paper's rule; not evidence):\n")
     print("| encoder | task | " + " | ".join(map(name, heads)) + " |\n|---|---|" + "---|" * len(heads))
     for c in cells:
         best = {h: max((100 * v for i in runs(c, h) for s, v in R[c][h, i]["curve"] if s), default=None) for h in heads}
