@@ -1913,6 +1913,110 @@ marked from unmarked words with an area under the ROC curve of $0.95$ before any
 fine-tuning, from the labels of whole texts alone, and of $0.97$ after it. The attention of
 the first head starts at $0.52$, which is chance, and reaches $0.92$ after five epochs.
 
+% ----------------------------------------------------------------
+\subsection{Solving the Head}
+\label{subsec:dp-start}
+
+A head that stays at its random start might as well be computed. We solve queries and
+classifier in closed form from the training rows and the pre-trained encoder, and then
+fine-tune only the encoder:
+\begin{enumerate}
+  \item \textbf{M-step.} Ridge regression of the one-hot labels on $\mathbf{c}$ and the
+        means. Its weights on a stream estimate the class directions $\boldsymbol{\delta}_k$
+        of that stream.
+  \item \textbf{E-step.} $\mathbf{q}_k = \boldsymbol{\delta}_k /
+        \mathrm{sd}\bigl(\boldsymbol{\delta}_k^{\top}(\mathbf{x}_i - \mathbf{m})\bigr)$, so
+        that $\alpha_{ik}$ is the posterior of Eq.~\eqref{eq:dp-lme}.
+  \item \textbf{M-step.} Ridge regression on all of $\mathbf{f}$ gives the classifier. A
+        second round takes $\mathbf{q}_k$ from this classifier's weights on $\mathbf{a}_k$.
+\end{enumerate}
+No development or test row is used, and nothing is tuned by hand: the ridge penalty and the
+round have the lowest exact leave-one-out loss, which needs one eigendecomposition per fit.
+Of the penalties within one standard error of the lowest loss we take the largest, since a
+fit that nearly interpolates its training rows leaves the encoder residuals that are too
+small by the factor $1 - H_{ii}$, with $\mathbf{H}$ the hat matrix. Fitting a head before
+fine-tuning is known to protect pre-trained features
+\citep{kumar-etal-2022-finetuning,ren-etal-2023-prepare}; here it also decides whether the
+pooled views are read at all.
+
+\paragraph{Honest queries.}
+Step 2 fits the queries on the same rows whose attention features train the classifier in
+step 3. Let $\mathbf{z}_i$ be the inputs of the first regression, $\mathbf{A}$ its
+regularised Gram matrix, and $\mathbf{e}_i$ the leave-one-out residuals of row $i$. Its
+weights are then exactly
+\begin{equation}
+  \mathbf{W} = \mathbf{W}^{(-i)} + \mathbf{e}_i\, \mathbf{z}_i^{\top}\mathbf{A}^{-1},
+  \label{eq:dp-honest}
+\end{equation}
+where $\mathbf{W}^{(-i)}$ is the solution without row $i$. A query taken from $\mathbf{W}$
+thus knows the label of the row it reads: it attends where that label is easiest to defend.
+The attention views of the training rows look better than those of new texts ever will, the
+leave-one-out loss is too low, and the penalty too small. For row $i$ we therefore attend
+with the queries of $\mathbf{W}^{(-i)}$, as in stacking \citep{wolpert-1992-stacked} and
+cross-fitting \citep{chernozhukov-etal-2018-double}, here with one fold per row. By
+Eq.~\eqref{eq:dp-honest} no refit is needed, only one more dot product per token. New texts
+are read with the queries of all rows. Similarity (STS) shows the effect most: with ordinary
+queries the leave-one-out loss is 20 to 45\% below the loss on held-out rows, with honest
+ones within 8\%.
+
+\paragraph{The head is not trained further.}
+In one step of Adam every weight moves by about $\eta_t$, so an output moves by up to
+$\eta_t \sum_j |f_j|$. This grows with the number of features $D$, while the weights of a
+ridge solution shrink with $D$. A random head of width $H$ stays where it starts; a solution
+spread over many pooled features does not. For pairs ($D = 31H$ with two classes) the cosine
+of a trained classifier with its start falls to between $0.89$ and $0.99$, and part of what
+the start had gained is lost again. With queries and classifier fixed, only the encoder
+changes, and it adds what the pre-trained features lack: at the ridge solution the residuals
+are uncorrelated with every feature up to the penalty.
+
+\paragraph{Or start at the best constant.}
+The other way to a wide head is a start without noise: weights at zero and the intercept at
+the best constant prediction, the mean target or the log class shares. The first step of
+Adam then gives every feature one vote of the same size, the sign of its covariance with the
+label, and further training follows the ridge path. As long as the noise of a batch of $B$
+rows dominates its gradient, the weights move on average like gradient flow for the time
+$\tau = \sqrt{B}\sum_t \eta_t / \sigma$, with $\sigma$ the rms residual, and gradient flow
+for the time $\tau$ is close to ridge regression with penalty $n/\tau$
+\citep{ali-etal-2019-continuous}. The training recipe thus implies the penalty
+\begin{equation}
+  \lambda = \kappa\, n\, \sigma \Big/ \Bigl(\sqrt{B}\, \textstyle\sum_t \eta_t\Bigr),
+  \label{eq:dp-implied}
+\end{equation}
+with $\kappa = 1$ for squared loss and $\kappa = C$ for cross-entropy. On the frozen encoder
+of \hbSmall the outputs of heads trained in this way have a cosine similarity of $0.97$ or
+more with those of some ridge solution in all 32 combinations of task, input and recipe that
+we tried, and Eq.~\eqref{eq:dp-implied}, which has no fitted constant, gives the penalty of
+that solution within a factor of two in 25 of them. A solved head takes its penalty from the
+data and has it before the first step; a head trained from zero gets the one of its recipe,
+and only at the end. The intercept is not a detail. It moves by less than $0.01$ in a run,
+so a regression head that starts without it has to build the mean target out of the
+encoder's states. On the development splits of STS this costs our architecture 2.6 points
+and the standard head 9.1. The random start itself harms the standard head as long as it is
+larger than what training can move: with its usual random weights multiplied by 1, 0.3, 0.1
+and 0.03 it reaches 63.7, 68.8, 70.2 and 70.7 there, from zero 70.9. The other heads gain as
+well when their last layer starts at the best constant, and then they are level: 71.2 for
+the default head and the first dual pooling head, 70.6 for the \texttt{[CLS]} head with a
+hidden layer, 71.7 for an intermediate version of the dual pooling head, which pools the
+whole pair twice. Our architecture reaches 77.6 from this start. In the experiments we
+compare our head with both, its own architecture and the standard head started in this way.
+
+\paragraph{Variants without a gain.}
+On development splits we also tested (i) token streams from the embeddings and the middle
+layer next to the last one: they improve the start on five of six tasks, but not the
+fine-tuned model ($+0.03$ points on average over the six), since under a strong ridge
+penalty every feature casts a vote of its own, and features without new information only add
+variance; (ii) interpolating the weights of the best checkpoint and the start as in
+\citet{wortsman-etal-2022-robust} ($-0.08$); (iii) solving the head again after the first
+epoch ($-0.2$ on four tasks), all three with a classifier that is trained further; (iv)
+training every row against the classifier fitted without it, which removes the factor $1 -
+H_{ii}$ altogether but broke down in one of six runs on STS; (v) solving the fixed head of
+the final version once more after the last epoch, which costs \hbSmall 0.5 points on average
+over the four tasks, although it gains 0.8 on STS with \hbBase and 2.3 with XLM-R-Base; and
+(vi) on SA, whose 7{,}024 training rows comment on only 214 articles, leaving out whole
+articles instead of rows when the head is solved, with an intercept for each article: over
+ten development splits by article and both encoders it gains 0.5 points ($p = 0.07$), less
+certain than we had asked for. None was adopted.
+
 % ================================================================
 \section{Discussion}
 \label{sec:discussion}
