@@ -2184,7 +2184,7 @@ own parameters ($10^{-3}$), and since it also shows that the start matters, we t
 standard head from the best constant prediction (Section~\ref{subsec:dp-start}), with a
 standardised $\mathbf{c}$ as in our head. We also compare with a \texttt{[CLS]} head with
 one hidden layer, with the first dual pooling head (Section~\ref{sec:coattn}; 593 thousand
-parameters with \hbSmall), and with an intermediate version, which is smaller and reads a
+parameters with \hbSmall), and with an intermediate version (Appendix~\ref{sec:appendix-intermediate}), which is smaller and reads a
 mean and an attention view of the whole text with a trained classifier.
 
 % ----------------------------------------------------------------
@@ -4060,6 +4060,120 @@ Tables~\ref{tab:coattn_all}--\ref{tab:coattn_perclass}.}
 \label{tab:appendix-clsconcat}
 \end{table}
 % -------------------------------------------------------------
+% ================================================================
+\section{The Intermediate Dual Pooling Head}
+\label{sec:appendix-intermediate}
+
+Between the first dual pooling head (Section~\ref{sec:coattn}) and the solved one
+(Section~\ref{sec:dp-solved}) we built an intermediate version. It is trained like any other
+head, and its ablation led us to the analysis in Section~\ref{subsec:dp-diagnosis}.
+
+\paragraph{Architecture.}
+Let $\mathbf{c}$ be the final \texttt{[CLS]} state, $\mathbf{h}_1, \dots, \mathbf{h}_n$ the
+final states of the content tokens, that is, of all tokens but special ones and padding, and
+$d = H/4$. The head pools the content tokens twice, once with an attention whose context
+vector depends on \texttt{[CLS]} and once uniformly, and keeps \texttt{[CLS]} beside the two
+views:
+\begin{align}
+  s_i &= (\mathbf{w} + \mathbf{W}_q \mathbf{c})^{\top} \tanh(\mathbf{W}_k \mathbf{h}_i + \mathbf{b}), \\
+  \mathbf{p}_{\text{att}} &= \sum_i \operatorname{softmax}(\mathbf{s})_i\, \mathbf{h}_i, \quad
+  \mathbf{p}_{\text{avg}} = \frac{1}{n} \sum_i \mathbf{h}_i, \\
+  \mathbf{y} &= \mathbf{W}\,[\,\mathbf{c};\ \mathrm{LN}(\mathbf{p}_{\text{att}});\ \mathrm{LN}(\mathbf{p}_{\text{avg}})\,] + \mathbf{b}_0,
+\end{align}
+with $\mathbf{W}_k, \mathbf{W}_q \in \mathbb{R}^{d \times H}$, a layer normalisation
+$\mathrm{LN}$ for each pooled view, and dropout before the classifier. $\mathbf{W}_q$ starts
+at zero. With three classes the head has 79 thousand parameters on \hbSmall and 305 thousand
+on \hbBase, against 593 thousand and 2.4 million for the first head. It differs from that
+head in three points. \texttt{[CLS]} stays in the classifier, so that the standard head is
+the special case in which the weights of both pooled views are zero. The second view is a
+plain mean instead of a second normalisation of the same scores. And special tokens are not
+pooled. A pair of texts is still pooled as one sequence.
+
+\paragraph{Results.}
+Table~\ref{tab:dp-intermediate} compares the head with nine others that read fewer or other
+views, on the four sentence-level tasks of Sinhala-GLUE. Although it contains the standard
+head, it is not better: 0.4 points ahead on average with \hbSmall and 0.3 behind with
+\hbBase, neither significant. It is 1.2 and 1.6 points behind the default head, and 1.0 and
+1.6 behind a head that reads \texttt{[CLS]} alone through a hidden layer and has the same
+number of parameters. These differences come from STS, where it loses 4.1 to 6.2 points;
+without this task all of them are below 0.4 points. No view and no part of the attention
+makes a difference on the average that we could show with both encoders. Only on NHP with
+\hbSmall is the full head better than without the mean view (1.1 points) and without
+\texttt{[CLS]} in the query (1.0), both also after Holm's correction over the eight
+combinations of encoder and task. Replacing the attention by a maximum over the tokens costs
+2.9 and 1.0 points.
+
+Three other encoders give the same picture (Table~\ref{tab:dp-intermediate-enc}). The lead
+over the standard head is $+0.65$, $-0.29$, and $+0.67$ points on average, none of it
+significant.
+
+The attention itself does learn something. With \hbBase its entropy on SA and NHP falls to
+half of that of a uniform distribution, so the two views differ. The scores do not. Views
+that carry information but do not change the scores were the reason to look at what the
+classifier reads. From the best constant prediction instead of a random start, the same head
+comes within 0.3 points of the solved head on \hbBase (Table~\ref{tab:dp-seeds}).
+
+\begin{table*}[!htbp]
+\centering
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrrrrrr}
+\toprule
+& \multicolumn{6}{c}{\textbf{\hbSmall}} & \multicolumn{6}{c}{\textbf{\hbBase}} \\
+\cmidrule(lr){2-7}\cmidrule(lr){8-13}
+\textbf{Head reads} & SA & OLD & NHP & STS & mean & $\Delta$ & SA & OLD & NHP & STS & mean & $\Delta$ \\
+\midrule
+Default & 69.38 & 82.26 & \textbf{72.43} & \textbf{67.74} & \textbf{72.95} & $-1.21^{*}$ & 73.08 & 83.89 & \textbf{75.44} & 75.24 & \textbf{76.91} & $-1.58^{*}$ \\
+Standard & 68.51 & 83.00 & 71.46 & 62.38 & 71.34 & $+0.40$ & 72.32 & 84.13 & 74.81 & 71.09 & 75.59 & $-0.26$ \\
+\texttt{[CLS]}, hidden layer & 69.14 & 83.00 & 71.99 & 66.69 & 72.70 & $-0.96^{*}$ & 72.66 & 84.17 & 74.54 & \textbf{76.17} & 76.89 & $-1.56^{*}$ \\
+\midrule
+mean & 68.13 & 82.87 & 70.78 & 64.38 & 71.54 & $+0.20$ & 72.64 & 83.85 & 74.71 & 73.33 & 76.13 & $-0.80$ \\
+\texttt{[CLS]} + mean & 68.56 & \textbf{83.06} & 71.66 & 62.91 & 71.55 & $+0.19$ & \textbf{73.22} & 83.83 & 74.79 & 71.60 & 75.86 & $-0.53$ \\
+\texttt{[CLS]} + max + mean & 67.48 & 82.45 & 65.34 & 60.26 & 68.88 & $+2.86^{*}$ & 72.09 & 83.83 & 74.23 & 67.22 & 74.34 & $+0.99$ \\
+\midrule
+\texttt{[CLS]} + attention & \textbf{69.67} & 82.74 & 71.21 & 63.44 & 71.76 & $-0.02$ & 72.84 & 84.01 & 75.01 & 71.87 & 75.93 & $-0.60$ \\
+attention + mean & 69.32 & 82.77 & 70.92 & 62.90 & 71.48 & $+0.26$ & 73.03 & \textbf{84.47} & 74.89 & 72.45 & 76.21 & $-0.88$ \\
+all, query without \texttt{[CLS]} & 69.12 & 82.64 & 71.26 & 62.43 & 71.36 & $+0.38^{*}$ & 72.67 & 84.33 & 74.03 & 69.77 & 75.20 & $+0.13$ \\
+all (intermediate head) & 69.21 & 82.90 & 72.28 & 62.58 & 71.74 &  & 73.18 & 84.06 & 74.12 & 69.96 & 75.33 &  \\
+\bottomrule
+\end{tabular}%
+}
+\caption{Ablation of the intermediate dual pooling head on Sinhala-GLUE: test scores (\%), means over five runs with the protocol of Section~\ref{subsec:finetune-v2}; best score per column in bold. $\Delta$: lead of the intermediate head on the average ($^{*}$: $p<0.05$ in a paired $t$-test over the five runs, not corrected).}
+\label{tab:dp-intermediate}
+\end{table*}
+
+\begin{table}[!htbp]
+\centering
+\small
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Head reads} & SA & OLD & NHP & STS & mean & $\Delta$ \\
+\midrule
+\multicolumn{7}{l}{\textit{SinBERT-Small}} \\
+Standard & 58.36 & \textbf{81.45} & 49.36 & 51.62 & 60.20 & $+0.65$ \\
+\texttt{[CLS]}, hidden layer & 58.44 & 81.32 & 47.23 & \textbf{53.40} & 60.10 & $+0.75$ \\
+\texttt{[CLS]} + max + mean & 54.89 & 80.68 & 49.75 & 51.88 & 59.30 & $+1.55^{*}$ \\
+all & \textbf{58.45} & 81.33 & \textbf{51.88} & 51.74 & \textbf{60.85} &  \\
+\midrule
+\multicolumn{7}{l}{\textit{SinBERT-Large}} \\
+Standard & 60.95 & 81.63 & \textbf{52.84} & 56.33 & 62.94 & $-0.29$ \\
+\texttt{[CLS]}, hidden layer & \textbf{61.40} & \textbf{81.72} & 52.16 & \textbf{59.46} & \textbf{63.69} & $-1.04^{*}$ \\
+\texttt{[CLS]} + max + mean & 57.67 & 81.11 & 52.60 & 55.71 & 61.77 & $+0.87^{*}$ \\
+all & 61.08 & 81.71 & 52.78 & 55.03 & 62.65 &  \\
+\midrule
+\multicolumn{7}{l}{\textit{XLM-R-Base}} \\
+Standard & \textbf{72.20} & 82.78 & \textbf{75.16} & 67.85 & 74.50 & $+0.67$ \\
+\texttt{[CLS]}, hidden layer & 71.29 & 82.66 & 74.90 & 70.06 & 74.73 & $+0.44$ \\
+\texttt{[CLS]} + max + mean & 70.87 & 82.66 & 73.63 & 68.79 & 73.99 & $+1.18^{*}$ \\
+all & 71.50 & \textbf{83.18} & 75.01 & \textbf{70.97} & \textbf{75.17} &  \\
+\bottomrule
+\end{tabular}%
+}
+\caption{The intermediate head on three other encoders: test scores (\%), means over five runs. Symbols as in Table~\ref{tab:dp-intermediate}.}
+\label{tab:dp-intermediate-enc}
+\end{table}
+
 \section{GPT-4o-mini Few-Shot Baseline}
 \label{sec:appendix-gpt}
 
