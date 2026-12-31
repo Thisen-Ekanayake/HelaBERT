@@ -763,13 +763,14 @@ Offensive Token Detection (OTD) & words of a tweet & 2 tags & 7{,}500 & 2{,}500 
 \section{Fine-tuning Methodology}
 \label{sec:finetuning}
 
-We fine-tune both HelaBERT models on the four tasks described above.\footnote{\small Fine-tuning code:
+We fine-tune both HelaBERT models of the first generation on the first four tasks described above.\footnote{\small Fine-tuning code:
 \url{https://anonymous.4open.science/r/HelaBERT_Analysis}. Code was developed
 with assistance from Claude Code (Anthropic).}
-All experiments follow the evaluation setup of
+These experiments follow the evaluation setup of
 \citet{dhananjaya-etal-2022-bertifying}: 5 independent training runs
 with different random seeds and macro-F$_1$ as the primary evaluation
-metric.
+metric. Section~\ref{subsec:finetune-v2} describes what differs for the second
+generation.
 
 \paragraph{Data splits and model selection.}
 Each dataset is partitioned once into a stratified 80/20 train/test
@@ -810,6 +811,9 @@ $\mathbf{h}_{\texttt{CLS}} \in \mathbb{R}^H$:
 \end{equation}
 The linear layer maps from hidden size $H$ to the number of classes, with
 dropout probability 0.1.
+The inputs of the first generation contain no special tokens. For these two models
+$\mathbf{h}_{\texttt{CLS}}$ is therefore the final state at the first position, which
+holds the first word piece of the text (Section~\ref{subsec:finetune-v2}).
 
 % ----------------------------------------------------------------
 \subsection{Training Configuration}
@@ -846,6 +850,48 @@ LR schedule   & \multicolumn{4}{c}{Linear} \\
 \caption{Fine-tuning hyperparameters per task. LR = learning rate.}
 \label{tab:hyperparams}
 \end{table}
+
+% ----------------------------------------------------------------
+\subsection{Inputs and Protocol of the Second Generation}
+\label{subsec:finetune-v2}
+
+\paragraph{Input framing.}
+Our first fine-tuning code gives the encoder the word pieces of a text and nothing
+else. This fits HelaBERT-Small, whose pre-training windows had no start token, but not
+HelaBERT-Large, whose windows began with one (Section~\ref{subsec:pretraining-config}).
+The models of the second generation receive the frame that they know from pre-training:
+\texttt{[CLS]}~$a$~\texttt{[SEP]} for a text $a$, and
+\texttt{[CLS]}~$a$~\texttt{[SEP]}~$b$~\texttt{[SEP]} for a pair of texts. Here
+$\mathbf{h}_{\texttt{CLS}}$ is the state of an actual \texttt{[CLS]} token. The models
+come with a tokenizer class for the Transformers library that adds these tokens, so that
+no user has to remember them. Section~\ref{sec:results} shows what happens without the
+frame.
+
+\paragraph{Protocol on Sinhala-GLUE.}
+We run the code of the benchmark \cite{ranasinghe-etal-2025-sinhala} with the settings
+that its paper describes: AdamW with a peak learning rate of $2\times10^{-5}$, 6\% warmup,
+a weight decay of $10^{-8}$, batches of 32 inputs of at most 512 tokens, five epochs, and
+FP16 mixed precision. Each run holds out a random fifth of the training part for
+development. The model is scored on it at every 50th step (STS: 38th, NER and OTD: 30th)
+and after every epoch, and the best checkpoint is then scored once on the test part. We
+report the mean and the standard deviation of five runs with different development
+splits. Where the released scripts differ from the paper, we follow the paper; the
+differences are listed in Appendix~\ref{sec:appendix-glue}.
+
+The head for sentences is the one that the benchmark uses, the default of the
+Transformers library: a dense layer with $\tanh$ on $\mathbf{h}_{\texttt{CLS}}$, dropout,
+and a linear layer. We call it the \textbf{default head}, and the head of
+Section~\ref{sec:cls-head} the \textbf{standard head}. The head for words is a linear
+layer on the state of the first piece of each word. Scores are macro-F$_1$, for NER and
+OTD over the tags of all words, and Spearman's $\rho$ for STS. All are given in percent.
+
+\paragraph{Protocol on the first four tasks.}
+We keep the hyperparameters of Table~\ref{tab:hyperparams}, those of HelaBERT-Small for
+\hbSmall and those of HelaBERT-Large for \hbBase, and the five seeds. Two things
+differ. Each seed draws its own stratified 80/20 split of all texts of a task, so that the
+result does not depend on a single test part. And the model is tested after the last
+epoch instead of at a checkpoint chosen on a validation set, so that every run trains on
+the full 80\% and nothing is selected.
 
 % ================================================================
 \section{Results: Comparison with Baselines}
@@ -1758,6 +1804,35 @@ Classification.}
 \label{tab:appendix-writingstyle}
 \end{table}
  
+
+% ================================================================
+\section{Details of the Runs on Sinhala-GLUE}
+\label{sec:appendix-glue}
+
+We use the code that the authors of the benchmark released together with their paper
+\cite{ranasinghe-etal-2025-sinhala}, in the version of March 2025. In some places the scripts
+and the paper differ. We follow the paper:
+
+\begin{itemize}
+  \item The scripts use batches of 8 and a learning rate that depends on the task: $10^{-4}$
+        for SA and STS, $10^{-5}$ for NER, and $10^{-6}$ for NHP. We use batches of 32 (4
+        times 8 with accumulated gradients) and $2\times10^{-5}$ for all tasks.
+  \item The scripts test the model of the last step. We test the checkpoint with the best
+        score on the development split.
+  \item The scripts for OLD and OTD load the data of SA and NER. We use the tweets of SOLD
+        \cite{ranasinghe-etal-2024-sold}, with its labels for sentences and for words.
+  \item The scripts evaluate at every 200th, 150th, or 120th step with batches of 8. We
+        evaluate at every 50th, 38th, or 30th step with batches of 32, which is after the
+        same number of inputs.
+\end{itemize}
+
+\paragraph{Offensive Token Detection.}
+Because the released script for OTD runs NER, we cannot tell how the published scores for
+OTD were computed. Ours are the macro-F$_1$ over all words of all test tweets, where the
+words of a tweet that is not offensive all have the tag \textsc{not}. Both of our models
+score about ten points above the best published result, although they do not on any other
+task, so the two are hardly the same quantity. We report our scores for OTD but leave the
+task out of every average that we compare with published results.
 
 % -------------------------------------------------------------
 \section{Task Difficulty}
