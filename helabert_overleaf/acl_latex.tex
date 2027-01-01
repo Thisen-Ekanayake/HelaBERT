@@ -2572,8 +2572,8 @@ of 8 at a learning rate of $10^{-5}$: test scores of five runs, each with its ow
 random start; best score per column in bold. \emph{$\Delta$ Ours}: lead of our head on the
 average ($^{*}$: $p < 0.05$ both over runs and over test rows); \emph{$\Delta$, text}: the
 same lead with the settings of the benchmark's text (Tables~\ref{tab:dp-seeds}
-and~\ref{tab:dp-encoders}). \emph{failed}: how many of the 20 first attempts broke down;
-these runs are repeated as in Table~\ref{tab:dp-seeds}.}
+and~\ref{tab:dp-encoders}). \emph{failed}: how many of the 20 first attempts failed by the
+rule of Table~\ref{tab:dp-encoders}; these runs are repeated.}
 \label{tab:dp-settings}
 \end{table*}
 
@@ -3047,7 +3047,8 @@ Ours & \textbf{74.97} & \textbf{81.54} & \textbf{74.84} & 73.04 & \textbf{76.10}
 \caption{The main comparison on other encoders: test scores of five runs, each with its own
 split and random start; best score per column in bold. \emph{$\Delta$ Ours}: lead of our
 head on the average ($^{*}$ as in Table~\ref{tab:dp-main}). \emph{f.}: how many of the 20
-first attempts broke down or learned nothing. Such a run is replaced by a repeat, as in
+first attempts failed by our rule, which does not count runs that end at guessing, like
+those of the usual heads on NHP with SinBERT. A failed run is replaced by a repeat, as in
 Table~\ref{tab:dp-seeds}; with InfoXLM-Large 8 runs still fail after nine repeats and count
 as they are (1, 1 and 6 in the second, third and fourth row).}
 \label{tab:dp-encoders}
@@ -3113,13 +3114,17 @@ bottom), \emph{no token relations} in 2 of 15 with SinBERT-Large, and \emph{rand
 
 \paragraph{Runs that never start.}
 The failed runs on NHP do not break down, they never begin to learn
-(Figure~\ref{fig:dp-nhp}). Under the standard and the default head the runs stay on the
-level of a constant prediction for some time, up to step 500 on \hbSmall, 350 on \hbBase,
-196 on Sinhala-RoBERTa and 900 on XLM-R-Base. On XLM-R-Base 10 of 30 runs end there, two of
-them after a short rise, on the two SinBERT models all 20, and on InfoXLM-Large all ten.
-With our views all 140 runs on the seven encoders are above it at the first evaluation,
-after 50 steps, whether the head is solved or trained from the best constant prediction; one
-of them, with InfoXLM-Large, ends near chance all the same.
+(Figure~\ref{fig:dp-nhp}). We count first attempts here, and say that a run learns the task
+if its last development score is above 55; the same label for every text gives 40, guessing
+about 50. Under the standard and the default head the runs stay on the level of a constant
+prediction for some time, up to step 500 on \hbSmall, 350 on \hbBase, 196 on Sinhala-RoBERTa
+and 900 on XLM-R-Base. Some never learn: on XLM-R-Base 10 of 30 runs, two of them after a
+short rise, on the two SinBERT models all 20, and on InfoXLM-Large all ten. The 20 runs on
+SinBERT end at 44 to 52 and thus above the bar of our rule for failed runs, so
+Table~\ref{tab:dp-encoders} does not count them. With our views all 140 runs on the seven
+encoders are above the level of a constant prediction at the first evaluation, after 50
+steps, whether the head is solved or trained from the best constant prediction; one of them,
+with InfoXLM-Large, ends near chance all the same.
 
 The reason is what the head can read. Solved on the frozen encoders, a linear head on
 \texttt{[CLS]} is hardly better than guessing with any of the seven encoders (54.2 on
@@ -3183,12 +3188,13 @@ steps, too.
 \end{groupplot}
 \path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpnhpstart}} (group c4r1.north east);
 \end{tikzpicture}
-\caption{When do runs start to learn the pair task NHP? Share of the runs that learn it and
-whose development score has left the level of a constant prediction for three evaluations in
-a row, by training step (980 steps in all). One run of ours with XLM-R-Base is above that
-level at step 50, falls back at step 100 and is above it again from step 150. With
-InfoXLM-Large two runs of ours fall back after step 50: one is above the level for good from
-step 250, the other ends near chance and is not counted.}
+\caption{When do runs start to learn the pair task NHP? Share of the first attempts that
+learn it (last development score above 55) and whose development score has left the level of
+a constant prediction (40) for three evaluations in a row, by training step (980 steps in
+all). One run of ours with XLM-R-Base is above that level at step 50, falls back at step 100
+and is above it again from step 150. With InfoXLM-Large two runs of ours fall back after
+step 50: one is above the level for good from step 250, the other ends near chance and is
+not counted.}
 \label{fig:dp-nhp}
 \end{figure*}
 
@@ -3473,13 +3479,13 @@ each text twice, compares the tokens of paired texts, and has its attention quer
 classifier computed in closed form, so that only the encoder is fine-tuned. Averaged over
 four tasks of Sinhala-GLUE it is significantly ahead of the standard head, the default head,
 and the first dual pooling head with five of seven encoders. With a large multilingual
-encoder, 26 of 40 runs of the two usual heads fail or collapse at the benchmark's settings,
-against 2 of 20 of ours. Its lead is largest on pairs of texts, with few labelled texts, and
-after little training: 9.9 points over the standard head with 250 labelled texts and 6.2 to
-6.6 after one epoch. A part of it is due to the better start alone, but against a standard
-head that starts equally well the pooled views are still worth 1.3 to 8.5 points with five
-of the seven encoders. On single texts with enough labelled data and training, the standard
-head remains competitive.
+encoder, 26 of 40 first attempts with the two usual heads fail or fall back to a constant
+prediction at the benchmark's settings, against 2 of 20 with ours. Its lead is largest on
+pairs of texts, with few labelled texts, and after little training: 9.9 points over the
+standard head with 250 labelled texts and 6.2 to 6.6 after one epoch. A part of it is due to
+the better start alone, but against a standard head that starts equally well the pooled
+views are still worth 1.3 to 8.5 points with five of the seven encoders. On single texts
+with enough labelled data and training, the standard head remains competitive.
 
 Both models of the first generation and their SentencePiece Unigram tokenizer are released
 publicly to support further research in Sinhala NLP.
