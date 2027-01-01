@@ -58,8 +58,8 @@ LAB = [
         ("seeds_e1, seeds_e3", "SinBERT-small"), ("seeds_e2, seeds_e4", "XLM-R-base"), ("seeds_e5, seeds_e6", "XLM-R-base on NHP: ten more runs, and the well-started standard head"),
         ("enc_sbs_main_*", "SinBERT-small: published and well-started standard head"), ("enc_sbl_main_*", "SinBERT-large: the main heads"), ("enc_mc4_main_*", "Sinhala-RoBERTa (mC4): the main heads"),
         ("enc_sbs_parts_*, enc_sbl_parts_*, enc_mc4_parts_*", "the parts of the head on these encoders"), ("enc_ixl_main_*", "info-XLM-Large: the main heads (plan 8.44)"), ("try_ixl", "trial of info-XLM-Large for memory and time, one epoch, dev only (plan 8.44)"), ("enc_xlm_main_*", "XLM-R-base: the heads that were missing, and repeats of the runs of `seeds_e2`, `e4`, `e6` that broke (plan 8.41)"), ("enc_xlm_parts_*", "XLM-R-base: parts of the head"), ("enc_lr_*", "SinBERT-small at 5e-5 and 1e-4"), ("edge_sb_*", "SinBERT-small on STS at 2e-4 and 4e-4 (plan 8.51)"), ("enc_own_*", "SinBERT-small, and XLM-R-base on NHP, with batches of 8 as the benchmark's authors used them (plan 8.45)")]),
-    ("The main comparison with the settings that the benchmark's authors used (test)", "8.46", "document 6.5, paper section `Learning rate and length of training`", [
-        ("set8_small_*, set8_base_*", "batches of 8 at 1e-5: standard, default and published head, v3")]),
+    ("The main comparison with the settings that the benchmark's authors used (test)", "8.46, 8.53", "document 6.5, paper section `Learning rate and length of training`", [
+        ("set8_small_*, set8_base_*", "batches of 8 at 1e-5: standard, default and published head, v3"), ("set8_ixl_*", "the same on info-XLM-Large (plan 8.53)")]),
     ("Few training rows, HelaBERT-small (test)", "8.10, 8.24", "document 6.4, paper Table `dp-few`", [("seeds_few_1, seeds_few_2", "250 and 1,000 rows, 500 steps")]),
     ("Every head at its own best learning rate, and longer training, HelaBERT-small (test)", "8.13, 8.15, 8.18, 8.51", "document 6.5, paper section `Learning rate and length of training`", [
         ("lr_sts_*, lr_ap_*, lr_v3_*, lr_v1_*", "2e-5, 5e-5 and 1e-4: standard and default head, v3, published head"), ("edge_hs_*", "STS at 2e-4 and 4e-4 (plan 8.51)"), ("len_*", "STS with 1,000, 2,000 and 4,000 steps at 5e-5 and 1e-4")]),
@@ -128,7 +128,7 @@ TOOLS = [("overview.py", "the table of section 0 of the document (every setting 
          ("implied_penalty.py, path_table.py, dropout_gap.py, trace_start.py", "measurements for the theory (1.1)"), ("planned.py, eval_base20.py, eval_base20c.py, own_starts.py, eval_base40.py, eval_encoders.py, eval_settings.py, eval_edge.py", "the new runs on base, on the other encoders, with the settings of the benchmark's authors and at larger learning rates (plan 8.39, 8.42, 8.47, 8.40, 8.45, 8.51)"),
          ("abl_ci.py, base_means.py, d11.py, intercept_report.py, progress.py, report_*.py, start_report.py", "short reports used during the work"), ("run_doc_example.py, same_as_old.py, fast/*", "checks of the code"),
          ("backup.sh, srv, srvbg, srsync, waitmore, wlog, after_lane.sh, known_hosts", "work with the server"),
-         ("closing/*/*", "copies of the scripts prepared for the evaluation of info-XLM-Large (`S` in them is the working folder)")]
+         ("closing/*/*", "copies of the scripts prepared for the two evaluations of info-XLM-Large (`S` in them is the working folder; `ixl8` is plan 8.53)")]
 SKIP = ("index.md",)
 problems, used = [], set()
 
