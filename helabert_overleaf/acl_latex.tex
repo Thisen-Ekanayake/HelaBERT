@@ -62,10 +62,11 @@ usual learning rates a head hardly leaves its random start, so that its pooled v
 hardly read. We therefore solve the attention queries and the classifier of a new dual
 pooling head in closed form and fine-tune only the encoder. Averaged over four tasks of
 Sinhala-GLUE, this head is significantly ahead of the standard \texttt{[CLS]}-linear head
-with five of six encoders, by 2.4 to 11.2 points, mostly on tasks that compare two texts.
-With 250 labelled texts, its lead is 9.9 points for \hbSmall; on single texts with enough
-labelled data and training, the standard head remains competitive. The models of the first
-generation are publicly available.
+with six of seven encoders: with five of them by 2.4 to 11.2 points, mostly on tasks that
+compare two texts, and with a large multilingual encoder by 17.7, because there the standard
+head mostly fails to train. With 250 labelled texts, its lead is 9.9 points for \hbSmall; on
+single texts with enough labelled data and training, the standard head remains competitive.
+The models of the first generation are publicly available.
 \end{abstract}
 
 % ================================================================
@@ -135,10 +136,11 @@ classifier in closed form before fine-tuning starts. Our main contributions are:
         show that these gains do not carry over to the second generation; and
   \item A solved dual pooling head, derived from an analysis of why pooled views
         are not read. Averaged over four tasks of Sinhala-GLUE, it is significantly ahead of
-        the standard head with five of six encoders, by 2.4 to 11.2 points, most of it on
-        tasks that compare two texts. With 250 labelled texts, the lead is 9.9 points for
-        \hbSmall. Ablations show which of its parts matter, and where
-        it does not help.
+        the standard head with six of seven encoders: with five of them by 2.4 to 11.2
+        points, most of it on tasks that compare two texts, and by 17.7 with a large
+        multilingual encoder that the standard head mostly fails to train. With 250 labelled
+        texts, the lead is 9.9 points for \hbSmall. Ablations show which of its parts matter,
+        and where it does not help.
 \end{enumerate}
 
 Section~\ref{sec:related} situates HelaBERT relative to prior
@@ -2172,10 +2174,11 @@ planned last, up to nine times, and report how many first attempts failed. The o
 there, failed runs are left out.
 
 \paragraph{Encoders.}
-The design was developed on \hbSmall and \hbBase. We then test it on four public encoders
+The design was developed on \hbSmall and \hbBase. We then test it on five public encoders
 that it never saw: SinBERT-Small and SinBERT-Large \cite{dhananjaya-etal-2022-bertifying},
-XLM-R-Base \cite{conneau-etal-2020-unsupervised}, and a RoBERTa of base size that was
-trained on the Sinhala part of mC4, which we call
+XLM-R-Base \cite{conneau-etal-2020-unsupervised}, InfoXLM-Large
+\cite{chi-etal-2021-infoxlm}, and a RoBERTa of base size that was trained on the Sinhala
+part of mC4, which we call
 Sinhala-RoBERTa.\footnote{\small\url{https://huggingface.co/keshan/sinhala-roberta-mc4}}
 
 \paragraph{Baselines.}
@@ -2723,7 +2726,9 @@ leads are significant. The second comparison flatters the views, though: a head 
 \texttt{[CLS]} does worse solved than trained, by 0.9 to 4.5 points with these encoders.
 XLM-R-Base is an exception: there the solved views are worth 8.2 points, but the trained
 ones are not ahead ($-0.8$ points, 95\% interval $-2.7$ to $1.2$), while our solved head is
-2.0 points ahead of the same standard head (Section~\ref{subsec:dp-encoders}).
+2.0 points ahead of the same standard head (Section~\ref{subsec:dp-encoders}). With
+InfoXLM-Large the trained views are 13.3 points ahead ($p = 0.02$), but there the standard
+head fails to train in most runs.
 
 With \hbBase the solved views are worth 1.65 points, but the comparison of the trained heads
 is harder to settle. In the twenty runs of Table~\ref{tab:dp-seeds} the views are 1.9 points
@@ -2955,22 +2960,50 @@ and fell back, which our rule does not count as failed. Without it, which we had
 planned, the lead is 1.4 points and significant ($p = 0.01$). Over the first head there is
 no lead with this encoder (0.3 points; 1.7 on STS, not significant after correction). Here
 the two poolings help in their first form: that head is 1.4 points ahead of the default head
-($p = 0.005$, not planned). With all six encoders it is ahead of the standard head on
-average, by 0.9 to 2.4 points, nearly all of it on STS, but significantly ahead of a
-standard head with a good start only with XLM-R-Base. On XLM-R-Base, moreover, none of the
-60 first attempts failed under the three heads that pool, against 10 of 60 under the three
-that read \texttt{[CLS]} (a count, not a planned test). Our first runs on this encoder were
-counted without repeats and had given leads of 5.4 and 5.6 points over the standard and the
-default head; without the failed runs they were 2.4 and 2.5.
+($p = 0.005$, not planned). With all seven encoders it is ahead of the standard head on
+average, with six of them by 0.9 to 2.4 points, nearly all of it on STS, and with
+InfoXLM-Large by 11.4, but significantly ahead of a standard head with a good start only
+with the two multilingual encoders. On XLM-R-Base, moreover, none of the 60 first attempts
+failed under the three heads that pool, against 10 of 60 under the three that read
+\texttt{[CLS]} (a count, not a planned test). Our first runs on this encoder were counted
+without repeats and had given leads of 5.4 and 5.6 points over the standard and the default
+head; without the failed runs they were 2.4 and 2.5.
+
+\paragraph{InfoXLM-Large.}
+The best multilingual model of the benchmark's paper, InfoXLM-Large (24 layers, 559 million
+parameters), is a large encoder, like the three Sinhala models that we could not get. With
+it our head is far ahead: by 17.7 points over the standard head, 18.5 over the default head
+and 21.2 over the standard head with a good start (all significant). The 6.3 points over the
+first head are not significant over the runs ($p = 0.07$), and on STS that head is even 3.4
+points ahead of ours, not significantly.
+
+These leads say which head survives, not which one is best once it is trained. With the
+benchmark's settings fine-tuning this encoder mostly goes wrong. Under the standard and the
+default head 26 of 40 first attempts fail, or learn something and then fall back to a
+constant prediction; under the first head it is 9 of 20 and under the standard head with a
+good start 16 of 20. Our rule repeats only runs that fail (8 still do after nine repeats),
+so 24 runs that fell back stay in the averages. With our views none of the 40 runs fails,
+but 5 fall back, 2 of them under our solved head.
+
+Where the usual heads do learn, they are as good as ours. Two runs of the default head reach
+76.7 and 78.0 on NHP and two reach 75.6 and 75.7 on SA; our head has 74.8 and 75.0 on
+average. What our head has is its start: before any fine-tuning it scores 73.4 on the
+development rows of NHP and 75.5 on those of STS, and the best checkpoints of the same three
+runs reach 75.2 and 77.3.
+
+No head reaches the scores that the benchmark's paper prints for this encoder with the
+default head (77.6, 83.9, 79.1 and 79.2): ours is 2.4 to 6.1 points below them and our
+default head 9.8 to 28.4. The settings in the text of that paper, which we follow here, do
+not suit this encoder, and our lead on it is not one over a well-trained baseline.
 
 \paragraph{Solved or trained.}
 With SinBERT and Sinhala-RoBERTa it makes little difference whether our head is solved or
-trained from the best constant prediction (at most 0.3 points on average). On XLM-R-Base
-only solving will do: trained from that start, our architecture is 2.7 points behind the
-solved head on average ($p = 0.02$) and no better than the standard head with the same start
-(0.8 points behind, not significant).
+trained from the best constant prediction (at most 0.3 points on average). With
+InfoXLM-Large the solved head is 8.0 points ahead of the trained one ($p = 0.01$). On
+XLM-R-Base, too, only solving will do: trained from that start, our architecture is 2.7
+points behind the solved head on average ($p = 0.02$) and no better than the standard head
+with the same start (0.8 points behind, not significant).
 
-% InfoXLM-Large: its runs are not finished; add its block here, a panel in Figure~\ref{fig:dp-nhp}, and the counts of encoders in the text
 \begin{table*}[!htbp]
 \centering
 \footnotesize
@@ -2998,13 +3031,25 @@ First dual & 68.05 & 83.82 & 70.35 & 71.54 & 73.44 & ${+}1.74^{*}$ & 0 & 71.53 &
 Standard, best const. & 69.68 & 83.71 & 70.79 & 70.42 & 73.65 & ${+}1.53^{*}$ & 0 & \textbf{72.05} & 82.51 & 71.49 & 71.53 & 74.40 & ${+}1.97^{*}$ & 5 \\
 Ours, best const. & 69.28 & 83.76 & 71.22 & \textbf{77.50} & \textbf{75.44} & ${-}0.26$ & 0 & 67.85 & \textbf{83.51} & \textbf{75.08} & 68.14 & 73.64 & ${+}2.72^{*}$ & 0 \\
 Ours & 68.57 & \textbf{84.12} & \textbf{72.02} & 76.00 & 75.18 &  & 0 & 70.74 & 83.06 & 74.69 & \textbf{76.97} & \textbf{76.37} &  & 0 \\
+\midrule
+ & \multicolumn{7}{c}{InfoXLM-Large} \\
+\cmidrule(lr){2-8}
+Head & SA & OLD & NHP & STS & mean & $\Delta$ Ours & f. \\
+\midrule
+Standard & 56.04 & 65.99 & 46.03 & 65.38 & 58.36 & ${+}17.74^{*}$ & 7 \\
+Default & 49.16 & 56.47 & 55.61 & 69.33 & 57.64 & ${+}18.46^{*}$ & 9 \\
+First dual & 64.38 & 73.66 & 64.51 & \textbf{76.47} & 69.75 & ${+}6.34$ & 7 \\
+Standard, best const. & 42.05 & 69.83 & 40.94 & 66.59 & 54.85 & ${+}21.25^{*}$ & 13 \\
+Ours, best const. & 72.15 & 65.80 & 69.05 & 65.45 & 68.11 & ${+}7.99^{*}$ & 0 \\
+Ours & \textbf{74.97} & \textbf{81.54} & \textbf{74.84} & 73.04 & \textbf{76.10} &  & 0 \\
 \bottomrule
 \end{tabular}
 \caption{The main comparison on other encoders: test scores of five runs, each with its own
 split and random start; best score per column in bold. \emph{$\Delta$ Ours}: lead of our
 head on the average ($^{*}$ as in Table~\ref{tab:dp-main}). \emph{f.}: how many of the 20
 first attempts broke down or learned nothing. Such a run is replaced by a repeat, as in
-Table~\ref{tab:dp-seeds}.}
+Table~\ref{tab:dp-seeds}; with InfoXLM-Large 8 runs still fail after nine repeats and count
+as they are (1, 1 and 6 in the second, third and fourth row).}
 \label{tab:dp-encoders}
 \end{table*}
 
@@ -3071,20 +3116,22 @@ The failed runs on NHP do not break down, they never begin to learn
 (Figure~\ref{fig:dp-nhp}). Under the standard and the default head the runs stay on the
 level of a constant prediction for some time, up to step 500 on \hbSmall, 350 on \hbBase,
 196 on Sinhala-RoBERTa and 900 on XLM-R-Base. On XLM-R-Base 10 of 30 runs end there, two of
-them after a short rise, and on the two SinBERT models all 20. With our views all 130 runs
-on the six encoders are above it at the first evaluation, after 50 steps, whether the head
-is solved or trained from the best constant prediction.
+them after a short rise, on the two SinBERT models all 20, and on InfoXLM-Large all ten.
+With our views all 140 runs on the seven encoders are above it at the first evaluation,
+after 50 steps, whether the head is solved or trained from the best constant prediction; one
+of them, with InfoXLM-Large, ends near chance all the same.
 
 The reason is what the head can read. Solved on the frozen encoders, a linear head on
-\texttt{[CLS]} is no better than guessing with any of the six encoders (with five of them it
-gives every text the same label): \texttt{[CLS]} does not say whether headline and article
-belong together, and training first has to put it there. Our views say so from the start
-(65.5 to 72.5 on development rows without fine-tuning). A good start alone does not help:
-the standard head that starts at the best constant prediction fails in 9 of 15 runs on
-XLM-R-Base, in all ten on SinBERT and in 2 of 25 on \hbBase. Nor do the benchmark's other
-settings help. With batches of 8 at $10^{-5}$, as for its released models, the usual heads
-learn in 7 of 10 runs on XLM-R-Base, and at $10^{-6}$, as in its training script for NHP, in
-none of 10; ours learns in all ten, with 75.9 and 75.0 on the test set.
+\texttt{[CLS]} is hardly better than guessing with any of the seven encoders (54.2 on
+development rows at best; with five of them it gives every text the same label):
+\texttt{[CLS]} does not say whether headline and article belong together, and training first
+has to put it there. Our views say so from the start (65.5 to 73.4 on development rows
+without fine-tuning). A good start alone does not help: the standard head that starts at the
+best constant prediction fails in 9 of 15 runs on XLM-R-Base, in all ten on SinBERT, in all
+five on InfoXLM-Large and in 2 of 25 on \hbBase. Nor do the benchmark's other settings help.
+With batches of 8 at $10^{-5}$, as for its released models, the usual heads learn in 7 of 10
+runs on XLM-R-Base, and at $10^{-6}$, as in its training script for NHP, in none of 10; ours
+learns in all ten, with 75.9 and 75.0 on the test set.
 
 We had not looked for this. When we saw 5 of 10 failed runs under the usual heads against 0
 of 10 under our views, we made ten new runs per head to test it, and found 5 of 20 against 0
@@ -3102,7 +3149,7 @@ steps, too.
 \definecolor{dpV3}{HTML}{257DE0}
 \definecolor{dpA}{HTML}{F47230}
 \definecolor{dpP}{HTML}{4A3AA7}
-\begin{groupplot}[group style={group size=3 by 2, horizontal sep=1.0cm, vertical sep=1.25cm}, scale only axis, width=4.10cm, height=2.4cm, xmin=0, xmax=1000, xtick={0,250,500,750,1000}, xticklabels={0,250,500,750,{1{,}000}}, ymin=-3, ymax=106, ytick={0,25,50,75,100},
+\begin{groupplot}[group style={group size=4 by 2, horizontal sep=0.9cm, vertical sep=1.25cm}, scale only axis, width=3.00cm, height=2.4cm, xmin=0, xmax=1000, xtick={0,250,500,750,1000}, xticklabels={0,250,500,750,{1{,}000}}, ymin=-3, ymax=106, ytick={0,25,50,75,100},
   axis line style={black!25}, axis x line*=bottom, axis y line*=left, tick style={black!25}, ticklabel style={font=\scriptsize, black!65}, title style={font=\footnotesize, yshift=-3pt}, xlabel={training steps}, xlabel style={font=\scriptsize, black!65, yshift=3pt},
   ymajorgrids, grid style={black!9}, every axis plot/.append style={const plot, line join=round}, legend style={draw=none, fill=none, font=\small, legend columns=-1, /tikz/every even column/.append style={column sep=0.5cm}}]
 \nextgroupplot[title={\strut \hbSmall (10 runs)}, xlabel={}, ylabel={runs that learn (\%)}, ylabel style={font=\scriptsize, black!65, yshift=-4pt}, legend to name=dpnhpstart]
@@ -3117,10 +3164,14 @@ steps, too.
 \addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,100.0) (100,100.0) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
 \addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,20.0) (100,20.0) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
 \addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,40.0) (150,80.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
-\nextgroupplot[title={\strut XLM-R-Base (15 runs)}, ylabel={runs that learn (\%)}, ylabel style={font=\scriptsize, black!65, yshift=-4pt}]
+\nextgroupplot[title={\strut XLM-R-Base (15 runs)}]
 \addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,93.3) (100,93.3) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
 \addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,6.7) (300,20.0) (350,33.3) (392,40.0) (400,40.0) (450,40.0) (500,60.0) (550,60.0) (588,60.0) (600,60.0) (650,60.0) (700,66.7) (750,66.7) (784,66.7) (800,66.7) (850,73.3) (900,80.0) (950,80.0) (980,80.0)};
 \addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,6.7) (350,6.7) (392,13.3) (400,13.3) (450,13.3) (500,13.3) (550,26.7) (588,33.3) (600,33.3) (650,33.3) (700,33.3) (750,40.0) (784,40.0) (800,53.3) (850,53.3) (900,53.3) (950,53.3) (980,53.3)};
+\nextgroupplot[title={\strut InfoXLM-Large (5 runs)}, ylabel={runs that learn (\%)}, ylabel style={font=\scriptsize, black!65, yshift=-4pt}]
+\addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,60.0) (100,60.0) (150,60.0) (196,60.0) (200,60.0) (250,80.0) (300,80.0) (350,80.0) (392,80.0) (400,80.0) (450,80.0) (500,80.0) (550,80.0) (588,80.0) (600,80.0) (650,80.0) (700,80.0) (750,80.0) (784,80.0) (800,80.0) (850,80.0) (900,80.0) (950,80.0) (980,80.0)};
+\addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
+\addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
 \nextgroupplot[title={\strut SinBERT-Small (5 runs)}]
 \addplot[dpV3, line width=2.8pt] coordinates {(0,0.0) (50,100.0) (100,100.0) (150,100.0) (196,100.0) (200,100.0) (250,100.0) (300,100.0) (350,100.0) (392,100.0) (400,100.0) (450,100.0) (500,100.0) (550,100.0) (588,100.0) (600,100.0) (650,100.0) (700,100.0) (750,100.0) (784,100.0) (800,100.0) (850,100.0) (900,100.0) (950,100.0) (980,100.0)};
 \addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
@@ -3130,12 +3181,14 @@ steps, too.
 \addplot[dpA, line width=1.9pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
 \addplot[dpP, line width=0.8pt] coordinates {(0,0.0) (50,0.0) (100,0.0) (150,0.0) (196,0.0) (200,0.0) (250,0.0) (300,0.0) (350,0.0) (392,0.0) (400,0.0) (450,0.0) (500,0.0) (550,0.0) (588,0.0) (600,0.0) (650,0.0) (700,0.0) (750,0.0) (784,0.0) (800,0.0) (850,0.0) (900,0.0) (950,0.0) (980,0.0)};
 \end{groupplot}
-\path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpnhpstart}} (group c3r1.north east);
+\path (group c1r1.north west) -- node[above=0.55cm] {\pgfplotslegendfromname{dpnhpstart}} (group c4r1.north east);
 \end{tikzpicture}
 \caption{When do runs start to learn the pair task NHP? Share of the runs that learn it and
 whose development score has left the level of a constant prediction for three evaluations in
 a row, by training step (980 steps in all). One run of ours with XLM-R-Base is above that
-level at step 50, falls back at step 100 and is above it again from step 150.}
+level at step 50, falls back at step 100 and is above it again from step 150. With
+InfoXLM-Large two runs of ours fall back after step 50: one is above the level for good from
+step 250, the other ends near chance and is not counted.}
 \label{fig:dp-nhp}
 \end{figure*}
 
@@ -3209,20 +3262,23 @@ with the standard head on OLD and 1.5 to 2.3 times as long on pairs.
 
 \paragraph{Summary.}
 With the benchmark's settings our head is significantly ahead of the standard, the default,
-and the first dual pooling head on the average of Sinhala-GLUE with five of the six
+and the first dual pooling head on the average of Sinhala-GLUE with five of the seven
 encoders: by 2.4 to 11.2 points over the standard head, 1.3 to 9.7 over the default head and
 0.9 to 9.1 over the first dual pooling head. With XLM-R-Base it is 1.7 points ahead of the
 default head, all of it from STS, but not significantly ahead of the standard head, and
-level with the first head. If every head gets its own best learning rate, about a fifth to a
-third of the lead goes and the rest stays significant (\hbSmall and SinBERT-Small). A better
-start explains a part of this, the pooling the rest: against a standard head that starts
-equally well and is trained in the same way, the pooled views are worth 1.3 to 8.5 points
-with five encoders, all significant; with XLM-R-Base only our solved head and the first head
-are ahead of it. The lead is large on STS, with few labelled rows, after little training and
-with the SinBERT models. It is small or absent on OLD, on the four single-text tasks after
-all epochs and, with \hbBase, Sinhala-RoBERTa and XLM-R-Base, over the usual heads on the
-three tasks other than STS. All of this is Sinhala, and the three strongest models of the
-benchmark's paper, which are not public, remain untested.
+level with the first head. With InfoXLM-Large it is 18 points ahead of the standard and the
+default head, because these rarely train at all with the benchmark's settings, and not
+significantly ahead of the first head. If every head gets its own best learning rate, about
+a fifth to a third of the lead goes and the rest stays significant (\hbSmall and
+SinBERT-Small). A better start explains a part of this, the pooling the rest: against a
+standard head that starts equally well and is trained in the same way, the pooled views are
+worth 1.3 to 8.5 points with five encoders, all significant, and 13.3 with InfoXLM-Large,
+where that head mostly fails; with XLM-R-Base only our solved head and the first head are
+ahead of it. The lead is large on STS, with few labelled rows, after little training, with
+the SinBERT models and where fine-tuning goes wrong. It is small or absent on OLD, on the
+four single-text tasks after all epochs and, with \hbBase, Sinhala-RoBERTa and XLM-R-Base,
+over the usual heads on the three tasks other than STS. All of this is Sinhala, and the
+three strongest models of the benchmark's paper, which are not public, remain untested.
 
 % ================================================================
 \section{Discussion}
@@ -3281,13 +3337,14 @@ up. Sentiment, which had gained most, gains nothing that we can show with the se
 generation. The two tasks of Sinhala-GLUE that come closest to the description do not gain
 either: in SA a comment has to be judged together with the article that it answers, and in
 OLD a few words make a tweet offensive, but the lead of the first dual pooling head over the
-standard head lies between $-0.8$ and $1.7$ points for the six encoders and changes its
-sign. The head does help on STS, by 4.7 to 6.5 points with every one of the six encoders.
-The benefit is thus a property of the task, as predicted, but of a task that the account did
-not name: two short sentences and only 3{,}200 rows to train on. And most of it is not due
-to the pooling, since a standard head that starts at the best constant prediction stays only
-0.6 points behind on average (between 2.6 points ahead of the first dual pooling head and
-3.8 behind it).
+standard head lies between $-0.8$ and $1.7$ points for the six encoders that the standard
+head can be trained with, and changes its sign. (With InfoXLM-Large most of its runs fail,
+so that it says little here.) The head does help on STS, by 4.7 to 6.5 points with every one
+of the six encoders. The benefit is thus a property of the task, as predicted, but of a task
+that the account did not name: two short sentences and only 3{,}200 rows to train on. And
+most of it is not due to the pooling, since a standard head that starts at the best constant
+prediction stays only 0.6 points behind on average (between 2.6 points ahead of the first
+dual pooling head and 3.8 behind it).
 
 Section~\ref{sec:dp-solved} leads to another account. What a pooled view contributes depends
 on whether the head reads it, and this depends on the start of the head, the number of
@@ -3317,10 +3374,11 @@ random head, and a lucky draw looks like a better head (Section~\ref{subsec:dp-r
 averaged, or left out can decide a comparison, so their number has to be reported. (iv)~The
 learning rate and the number of epochs that a benchmark prescribes favour heads that have
 little left to learn. If every head gets its best learning rate, the lead of the solved head
-on STS shrinks by more than a third (Section~\ref{subsec:dp-training}). (v)~Evaluation texts
-stand in the web corpora on which encoders are pre-trained
-(Appendix~\ref{sec:appendix-overlap}). None of this is specific to Sinhala, but it weighs
-more where a language has few datasets and each of them is small.
+on STS shrinks by more than a third (Section~\ref{subsec:dp-training}), and with
+InfoXLM-Large the usual heads mostly fail to train at the prescribed settings
+(Section~\ref{subsec:dp-encoders}). (v)~Evaluation texts stand in the web corpora on which
+encoders are pre-trained (Appendix~\ref{sec:appendix-overlap}). None of this is specific to
+Sinhala, but it weighs more where a language has few datasets and each of them is small.
 
 % ================================================================
 \section{Limitations}
@@ -3364,12 +3422,15 @@ scores on OTD are not comparable with the published ones (Appendix~\ref{sec:appe
 \paragraph{Classification heads.}
 The gains of the first dual pooling head on the first generation do not carry over to the
 second. The solved head was designed on the development splits of two encoders, \hbSmall and
-\hbBase; it was then fixed and tested on four others. All experiments are on Sinhala and on
-at most about 19{,}000 training texts. Most of its lead comes from one task, STS; without
-this task the lead over the usual heads on \hbBase is not significant. Its attention queries
-and its classifier are fitted to all training rows at once, so the views of all rows have to
-fit into memory, and pairs of texts take 1.5 to 2.3 times as long to train as with the
-standard head. It classifies whole texts and does not apply to sequence labelling.
+\hbBase; it was then fixed and tested on five others. With the only large one,
+InfoXLM-Large, its lead says which head survives unsuitable settings, not which one is best
+once it is trained, and its scores stay below the published ones. All experiments are on
+Sinhala and on at most about 19{,}000 training texts. Most of its lead comes from one task,
+STS; without this task the lead over the usual heads on \hbBase is not significant. Its
+attention queries and its classifier are fitted to all training rows at once, so the views
+of all rows have to fit into memory, and pairs of texts take 1.5 to 2.3 times as long to
+train as with the standard head. It classifies whole texts and does not apply to sequence
+labelling.
 
 \paragraph{Tasks.}
 Downstream evaluation covers text classification, textual similarity, and, with the default
@@ -3411,12 +3472,14 @@ are computed but hardly read. The solved dual pooling head removes this obstacle
 each text twice, compares the tokens of paired texts, and has its attention queries and its
 classifier computed in closed form, so that only the encoder is fine-tuned. Averaged over
 four tasks of Sinhala-GLUE it is significantly ahead of the standard head, the default head,
-and the first dual pooling head with five of six encoders. Its lead is largest on pairs of
-texts, with few labelled texts, and after little training: 9.9 points over the standard head
-with 250 labelled texts and 6.2 to 6.6 after one epoch. A part of it is due to the better
-start alone, but against a standard head that starts equally well the pooled views are still
-worth 1.3 to 8.5 points with five of the six encoders. On single texts with enough labelled
-data and training, the standard head remains competitive.
+and the first dual pooling head with five of seven encoders. With a large multilingual
+encoder, 26 of 40 runs of the two usual heads fail or collapse at the benchmark's settings,
+against 2 of 20 of ours. Its lead is largest on pairs of texts, with few labelled texts, and
+after little training: 9.9 points over the standard head with 250 labelled texts and 6.2 to
+6.6 after one epoch. A part of it is due to the better start alone, but against a standard
+head that starts equally well the pooled views are still worth 1.3 to 8.5 points with five
+of the seven encoders. On single texts with enough labelled data and training, the standard
+head remains competitive.
 
 Both models of the first generation and their SentencePiece Unigram tokenizer are released
 publicly to support further research in Sinhala NLP.
@@ -3424,7 +3487,7 @@ publicly to support further research in Sinhala NLP.
 Future work includes a larger model of the second generation: at 4.7 seconds per step, which
 we measured for 24 layers on the same card, 20 epochs would take about ten and a half days.
 It also includes evaluation on question answering, a form of the solved head for sequence
-labelling, and tests of the head on other languages and on larger encoders.
+labelling, and tests of the head on other languages and on more large encoders.
 
 % ================================================================
 \bibliography{custom}
@@ -4266,15 +4329,15 @@ STS & 3{,}197 & 77.0 & 11{,}904 & 1 & 0.263 & 34.2 & 31.3 & 30.1 & 23{,}808 & 1 
 
 \paragraph{What the solver chooses.}
 Table~\ref{tab:dp-solver} shows the choices for our two encoders. The penalty hardly depends
-on the split: in 27 of the 32 combinations of encoder and task in our records (six encoders)
-it is the same in every run, and it always lies between $0.3\,D$ and $32\,D$, far from the
-ends of the grid. The full head has a lower leave-one-out loss than the classifier on the
-means in every row of the table, by 2 to 23\%, although its penalty follows the
+on the split: in 31 of the 36 combinations of encoder and task in our records (seven
+encoders) it is the same in every run, and it always lies between $0.3\,D$ and $32\,D$, far
+from the ends of the grid. The full head has a lower leave-one-out loss than the classifier
+on the means in every row of the table, by 2 to 23\%, although its penalty follows the
 one-standard-error rule and that of the means does not. The second round is kept in every
 run, with two exceptions: SA with our own encoders (kept in 1 of 10 runs with \hbSmall and
 in 13 of 20 with \hbBase) and NHP with SinBERT-Small (kept in none of 5). The leverage shows
 how much of the label a fit gives back to its own row, which the encoder then does not see
-as an error: 26 to 43\% on STS over the six encoders, where the rows are few and the texts
+as an error: 26 to 45\% on STS over the seven encoders, where the rows are few and the texts
 short, and at most 18\% on all other tasks.
 
 % ================================================================
