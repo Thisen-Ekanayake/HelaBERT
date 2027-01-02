@@ -63,10 +63,10 @@ hardly read. We therefore solve the attention queries and the classifier of a ne
 pooling head in closed form and fine-tune only the encoder. Averaged over four tasks of
 Sinhala-GLUE, this head is significantly ahead of the standard \texttt{[CLS]}-linear head
 with six of seven encoders: with five of them by 2.4 to 11.2 points, mostly on tasks that
-compare two texts, and with a large multilingual encoder by 17.7, because there the standard
-head mostly fails to train. With 250 labelled texts, its lead is 9.9 points for \hbSmall; on
-single texts with enough labelled data and training, the standard head remains competitive.
-The models of the first generation are publicly available.
+compare two texts, and with a large multilingual encoder by 13.7 or more, because there the
+standard head often fails to train. With 250 labelled texts, its lead is 9.9 points for
+\hbSmall; on single texts with enough labelled data and training, the standard head remains
+competitive. The models of the first generation are publicly available.
 \end{abstract}
 
 % ================================================================
@@ -137,10 +137,10 @@ classifier in closed form before fine-tuning starts. Our main contributions are:
   \item A solved dual pooling head, derived from an analysis of why pooled views
         are not read. Averaged over four tasks of Sinhala-GLUE, it is significantly ahead of
         the standard head with six of seven encoders: with five of them by 2.4 to 11.2
-        points, most of it on tasks that compare two texts, and by 17.7 with a large
-        multilingual encoder that the standard head mostly fails to train. With 250 labelled
-        texts, the lead is 9.9 points for \hbSmall. Ablations show which of its parts matter,
-        and where it does not help.
+        points, most of it on tasks that compare two texts, and by 13.7 or more with a
+        large multilingual encoder that the standard head often fails to train. With 250
+        labelled texts, the lead is 9.9 points for \hbSmall. Ablations show which of its
+        parts matter, and where it does not help.
 \end{enumerate}
 
 Section~\ref{sec:related} situates HelaBERT relative to prior
@@ -2565,6 +2565,12 @@ Ours & 73.07 & \textbf{84.78} & \textbf{75.34} & \textbf{78.64} & \textbf{77.96}
 Standard & 58.49 & 81.81 & 51.72 & 51.07 & 60.77 & ${+}10.42^{*}$ & ${+}11.24^{*}$ & 0 \\
 Default & 58.93 & 81.75 & 51.56 & 55.78 & 62.01 & ${+}9.18^{*}$ & ${+}9.74^{*}$ & 0 \\
 Ours & \textbf{62.92} & \textbf{81.94} & \textbf{69.71} & \textbf{70.18} & \textbf{71.19} &  &  & 0 \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{InfoXLM-Large}} \\
+Standard & 64.69 & 64.47 & 58.28 & 68.78 & 64.05 & ${+}13.66^{*}$ & ${+}17.74^{*}$ & 6 \\
+Default & 53.77 & 59.18 & 49.92 & 75.74 & 59.65 & ${+}18.06^{*}$ & ${+}18.46^{*}$ & 10 \\
+First dual & 74.77 & 83.62 & 64.63 & \textbf{76.93} & 74.99 & ${+}2.73$ & ${+}6.34$ & 3 \\
+Ours & \textbf{76.28} & \textbf{83.69} & \textbf{78.02} & 72.87 & \textbf{77.72} &  &  & 0 \\
 \bottomrule
 \end{tabular}
 \caption{The main comparison with the settings of the benchmark's released models, batches
@@ -2573,7 +2579,8 @@ random start; best score per column in bold. \emph{$\Delta$ Ours}: lead of our h
 average ($^{*}$: $p < 0.05$ both over runs and over test rows); \emph{$\Delta$, text}: the
 same lead with the settings of the benchmark's text (Tables~\ref{tab:dp-seeds}
 and~\ref{tab:dp-encoders}). \emph{failed}: how many of the 20 first attempts failed by the
-rule of Table~\ref{tab:dp-encoders}; these runs are repeated.}
+rule of Table~\ref{tab:dp-encoders}; these runs are repeated. With InfoXLM-Large 2 runs of
+the default head still fail after nine repeats and count as they are.}
 \label{tab:dp-settings}
 \end{table*}
 
@@ -2581,22 +2588,25 @@ rule of Table~\ref{tab:dp-encoders}; these runs are repeated.}
 The benchmark's paper describes batches of 32 at a learning rate of $2\cdot10^{-5}$, and so
 far we have followed it. The fine-tuned models that its authors released for SA and STS were
 trained with batches of 8 at $10^{-5}$, also for five epochs. We therefore ran the main
-comparison once more with these settings on both HelaBERT encoders and on SinBERT-Small
-(Table~\ref{tab:dp-settings}). It comes out the same. Averaged over both HelaBERT encoders
-our head is 2.8 points ahead of the standard head (95\% interval 2.1 to 3.4), 1.7 ahead of
-the default head (1.1 to 2.3) and 1.8 ahead of the first head, against 3.0, 2.0 and 1.8 with
-the settings of the benchmark's text. Without STS it is 0.7, 0.7 and 0.9 points ahead. All
-six leads are significant, the first two, which we had named as the test, also after Holm's
-correction ($p < 0.002$). On SinBERT-Small it is 10.4 and 9.2 points ahead of the standard
-and the default head, against 11.2 and 9.7 before, and 7.5 and 7.4 without STS, again all
-significant. On XLM-R-Base, where we ran only STS and NHP, our head is 6.7 and 4.9 points
-ahead of them on STS (five runs, both significant), and the default head reproduces the
-benchmark's printed score (73.0 against 73.3). We had expected a smaller lead on HelaBERT,
-because batches of 8 give the usual heads four times as many steps to catch up on STS. They
-do not: at half the rate the standard head of \hbSmall reaches 63.6 after 2{,}000 steps, no
-more than after 500 steps at $2\cdot10^{-5}$ (63.3). What it lacks on STS is a higher rate,
-not more steps alone. For every head the averages of the same runs under the two settings
-lie within half a point of each other on this encoder, and within a point on SinBERT-Small.
+comparison once more with these settings on both HelaBERT encoders, on SinBERT-Small and on
+InfoXLM-Large (Table~\ref{tab:dp-settings}). Our head stays ahead of the standard and the
+default head with all four. Averaged over both HelaBERT encoders our head is 2.8 points
+ahead of the standard head (95\% interval 2.1 to 3.4), 1.7 ahead of the default head (1.1 to
+2.3) and 1.8 ahead of the first head, against 3.0, 2.0 and 1.8 with the settings of the
+benchmark's text. Without STS it is 0.7, 0.7 and 0.9 points ahead. All six leads are
+significant, the first two, which we had named as the test, also after Holm's correction ($p
+< 0.002$). On SinBERT-Small it is 10.4 and 9.2 points ahead of the standard and the default
+head, against 11.2 and 9.7 before, and 7.5 and 7.4 without STS, again all significant. On
+XLM-R-Base, where we ran only STS and NHP, our head is 6.7 and 4.9 points ahead of them on
+STS (five runs, both significant), and the default head reproduces the benchmark's printed
+score (73.0 against 73.3). We had expected a smaller lead on HelaBERT, because batches of 8
+give the usual heads four times as many steps to catch up on STS. They do not: at half the
+rate the standard head of \hbSmall reaches 63.6 after 2{,}000 steps, no more than after 500
+steps at $2\cdot10^{-5}$ (63.3). What it lacks on STS is a higher rate, not more steps
+alone. For every head the averages of the same runs under the two settings lie within half a
+point of each other on this encoder, and within a point on SinBERT-Small. On InfoXLM-Large
+the usual heads mostly fail to train with either setting; these runs are discussed in
+Section~\ref{subsec:dp-encoders}.
 
 % ----------------------------------------------------------------
 \subsection{Where the Gain Comes From}
@@ -2994,7 +3004,27 @@ runs reach 75.2 and 77.3.
 No head reaches the scores that the benchmark's paper prints for this encoder with the
 default head (77.6, 83.9, 79.1 and 79.2): ours is 2.4 to 6.1 points below them and our
 default head 9.8 to 28.4. The settings in the text of that paper, which we follow here, do
-not suit this encoder, and our lead on it is not one over a well-trained baseline.
+not suit this encoder.
+
+When we had seen this, we asked whether our lead is only one over heads that were trained at
+too high a rate, and ran the comparison once more with the settings of the benchmark's
+released models, batches of 8 at $10^{-5}$ (Table~\ref{tab:dp-settings}). At half the rate
+the usual heads do a little better, but they still mostly fail. Of the 40 first attempts
+with the standard and the default head 23 break down or fall back to a constant prediction
+(26 before), of the 20 with the first head 4 (9 before), and with ours none (2 before). Our
+head is 13.7 points ahead of the standard head (95\% interval 2.2 to 25.1) and 18.1 ahead of
+the default head (10.6 to 25.5). These two comparisons were the planned test, and both are
+significant after Holm's correction ($p = 0.03$ and $0.005$ over the runs). For this encoder
+we quote these smaller leads from here on. The 2.7 points over the first head are not
+significant ($p = 0.17$), and on STS that head is 4.1 points ahead of ours, not
+significantly over the runs ($p = 0.07$).
+
+The lead remains one in reliability. Without the 7 runs of the standard head that fell back,
+that head is 1.6 points behind ours, which is not significant (Welch's test, $p = 0.10$).
+The best of the five runs of the default head comes within 0.5 to 2.8 points of the
+benchmark's printed score on each task, but their average is 20.3 points below the printed
+one. The average of our head is 2.2 below it. With neither setting is this a lead over a
+well-trained baseline.
 
 \paragraph{Solved or trained.}
 With SinBERT and Sinhala-RoBERTa it makes little difference whether our head is solved or
@@ -3135,8 +3165,9 @@ without fine-tuning). A good start alone does not help: the standard head that s
 best constant prediction fails in 9 of 15 runs on XLM-R-Base, in all ten on SinBERT, in all
 five on InfoXLM-Large and in 2 of 25 on \hbBase. Nor do the benchmark's other settings help.
 With batches of 8 at $10^{-5}$, as for its released models, the usual heads learn in 7 of 10
-runs on XLM-R-Base, and at $10^{-6}$, as in its training script for NHP, in none of 10; ours
-learns in all ten, with 75.9 and 75.0 on the test set.
+runs on XLM-R-Base and in 1 of 10 on InfoXLM-Large; at $10^{-6}$, as in its training script
+for NHP, they learn in none of 10 on XLM-R-Base. Ours learns in all 15 of these runs, with
+75.9, 78.0 and 75.0 on the test set.
 
 We had not looked for this. When we saw 5 of 10 failed runs under the usual heads against 0
 of 10 under our views, we made ten new runs per head to test it, and found 5 of 20 against 0
@@ -3272,8 +3303,9 @@ and the first dual pooling head on the average of Sinhala-GLUE with five of the 
 encoders: by 2.4 to 11.2 points over the standard head, 1.3 to 9.7 over the default head and
 0.9 to 9.1 over the first dual pooling head. With XLM-R-Base it is 1.7 points ahead of the
 default head, all of it from STS, but not significantly ahead of the standard head, and
-level with the first head. With InfoXLM-Large it is 18 points ahead of the standard and the
-default head, because these rarely train at all with the benchmark's settings, and not
+level with the first head. With InfoXLM-Large it is 13.7 points ahead of the standard head
+and 18.1 ahead of the default head at the lower of the two learning rates that we tried with
+it, and by more at the other, because these heads mostly fail to train with both; it is not
 significantly ahead of the first head. If every head gets its own best learning rate, about
 a fifth to a third of the lead goes and the rest stays significant (\hbSmall and
 SinBERT-Small). A better start explains a part of this, the pooling the rest: against a
@@ -3381,7 +3413,7 @@ averaged, or left out can decide a comparison, so their number has to be reporte
 learning rate and the number of epochs that a benchmark prescribes favour heads that have
 little left to learn. If every head gets its best learning rate, the lead of the solved head
 on STS shrinks by more than a third (Section~\ref{subsec:dp-training}), and with
-InfoXLM-Large the usual heads mostly fail to train at the prescribed settings
+InfoXLM-Large the usual heads mostly fail to train at the prescribed rate, and at half of it
 (Section~\ref{subsec:dp-encoders}). (v)~Evaluation texts stand in the web corpora on which
 encoders are pre-trained (Appendix~\ref{sec:appendix-overlap}). None of this is specific to
 Sinhala, but it weighs more where a language has few datasets and each of them is small.
@@ -3429,14 +3461,15 @@ scores on OTD are not comparable with the published ones (Appendix~\ref{sec:appe
 The gains of the first dual pooling head on the first generation do not carry over to the
 second. The solved head was designed on the development splits of two encoders, \hbSmall and
 \hbBase; it was then fixed and tested on five others. With the only large one,
-InfoXLM-Large, its lead says which head survives unsuitable settings, not which one is best
-once it is trained, and its scores stay below the published ones. All experiments are on
-Sinhala and on at most about 19{,}000 training texts. Most of its lead comes from one task,
-STS; without this task the lead over the usual heads on \hbBase is not significant. Its
-attention queries and its classifier are fitted to all training rows at once, so the views
-of all rows have to fit into memory, and pairs of texts take 1.5 to 2.3 times as long to
-train as with the standard head. It classifies whole texts and does not apply to sequence
-labelling.
+InfoXLM-Large, the usual heads mostly fail to train at both settings that we tried. The lead
+there says which head survives, not which one is best once it is trained; we did not look
+for settings with which every head trains, and our scores stay below the published ones. All
+experiments are on Sinhala and on at most about 19{,}000 training texts. Most of the solved
+head's lead comes from one task, STS; without this task the lead over the usual heads on
+\hbBase is not significant. Its attention queries and its classifier are fitted to all
+training rows at once, so the views of all rows have to fit into memory, and pairs of texts
+take 1.5 to 2.3 times as long to train as with the standard head. It classifies whole texts
+and does not apply to sequence labelling.
 
 \paragraph{Tasks.}
 Downstream evaluation covers text classification, textual similarity, and, with the default
@@ -3479,13 +3512,14 @@ each text twice, compares the tokens of paired texts, and has its attention quer
 classifier computed in closed form, so that only the encoder is fine-tuned. Averaged over
 four tasks of Sinhala-GLUE it is significantly ahead of the standard head, the default head,
 and the first dual pooling head with five of seven encoders. With a large multilingual
-encoder, 26 of 40 first attempts with the two usual heads fail or fall back to a constant
-prediction at the benchmark's settings, against 2 of 20 with ours. Its lead is largest on
-pairs of texts, with few labelled texts, and after little training: 9.9 points over the
-standard head with 250 labelled texts and 6.2 to 6.6 after one epoch. A part of it is due to
-the better start alone, but against a standard head that starts equally well the pooled
-views are still worth 1.3 to 8.5 points with five of the seven encoders. On single texts
-with enough labelled data and training, the standard head remains competitive.
+encoder it is 13.7 and 18.1 points ahead of the standard and the default head, because these
+mostly fail to train: even at the more favourable of two settings, 23 of their 40 first
+attempts fail or fall back to a constant prediction, and none of our 20. Otherwise its lead
+is largest on pairs of texts, with few labelled texts, and after little training: 9.9 points
+over the standard head with 250 labelled texts and 6.2 to 6.6 after one epoch. A part of it
+is due to the better start alone, but against a standard head that starts equally well the
+pooled views are still worth 1.3 to 8.5 points with five of the seven encoders. On single
+texts with enough labelled data and training, the standard head remains competitive.
 
 Both models of the first generation and their SentencePiece Unigram tokenizer are released
 publicly to support further research in Sinhala NLP.
@@ -3901,7 +3935,9 @@ and the paper differ. We follow the paper:
 \begin{itemize}
   \item The scripts use batches of 8 and a learning rate that depends on the task: $10^{-4}$
         for SA and STS, $10^{-5}$ for NER, and $10^{-6}$ for NHP. We use batches of 32 (4
-        times 8 with accumulated gradients) and $2\times10^{-5}$ for all tasks.
+        times 8 with accumulated gradients) and $2\times10^{-5}$ for all tasks. The
+        fine-tuned models that the authors released for SA and STS were trained with batches
+        of 8 at $10^{-5}$; Table~\ref{tab:dp-settings} compares the heads with these settings.
   \item The scripts test the model of the last step. We test the checkpoint with the best
         score on the development split.
   \item The scripts for OLD and OTD load the data of SA and NER. We use the tweets of SOLD
