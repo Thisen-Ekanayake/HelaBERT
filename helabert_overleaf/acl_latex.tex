@@ -50,23 +50,23 @@ $\sim$110M parameters, 12 layers). The first generation is trained on approximat
 billion tokens sourced from MADLAD-400, CulturaX, and a custom corpus comprising news
 articles, Sinhala Wikipedia, and web crawl data, with a SentencePiece Unigram tokenizer
 (vocabulary size 32,000) tailored to Sinhala's agglutinative morphology and complex script.
-The second keeps the architectures and renews the corpus (1.23 billion tokens after thorough
-cleaning), the tokenizer, the input format, and the length of training. We evaluate the
-models on four Sinhala text classification tasks and on the benchmark Sinhala-GLUE. There
-\hbBase is ahead of XLM-R-Base on all five comparable tasks with 40\% of its parameters, and
-\hbSmall is 5.6 points ahead of SinBERT-Large on average with less than a fifth. We also
-study the classification head. A dual pooling head, which reads the tokens of a text twice,
-improves sentiment analysis and, for HelaBERT-Small, news category classification with the
-first generation, but shows no gain on these tasks with the second. We explain why: at the
-usual learning rates a head hardly leaves its random start, so that its pooled views are
-hardly read. We therefore solve the attention queries and the classifier of a new dual
-pooling head in closed form and fine-tune only the encoder. Averaged over four tasks of
-Sinhala-GLUE, this head is significantly ahead of the standard \texttt{[CLS]}-linear head
-with six of seven encoders: with five of them by 2.4 to 11.2 points, mostly on tasks that
-compare two texts, and with a large multilingual encoder by 13.7 or more, because there the
-standard head often fails to train. With 250 labelled texts, its lead is 9.9 points for
-\hbSmall; on single texts with enough labelled data and training, the standard head remains
-competitive. The models of the first generation are publicly available.
+The second keeps the architectures and renews the corpus (1.23 billion tokens), the
+tokenizer, the input format, and the length of training. We evaluate the models on four
+Sinhala text classification tasks and on the benchmark Sinhala-GLUE. There \hbBase is ahead
+of XLM-R-Base on all five comparable tasks with 40\% of its parameters, and \hbSmall is 5.6
+points ahead of SinBERT-Large on average with less than a fifth. We also study the
+classification head. A dual pooling head, which reads the tokens of a text twice, improves
+sentiment analysis and, for HelaBERT-Small, news category classification with the first
+generation, but shows no gain on these tasks with the second. We explain why: at the usual
+learning rates a head hardly leaves its random start, so its pooled views are hardly read.
+We therefore solve the attention queries and the classifier of a new dual pooling head in
+closed form and fine-tune only the encoder. Averaged over four tasks of Sinhala-GLUE, this
+head is significantly ahead of the standard \texttt{[CLS]}-linear head with six of seven
+encoders: with five of them by 2.4 to 11.2 points, mostly on tasks that compare two texts,
+and by 13.7 or more with a large multilingual encoder that the standard head often fails to
+train. With 250 labelled texts, its lead is 9.9 points for \hbSmall; on single texts with
+enough labelled data and training, the standard head remains competitive. The first
+generation is publicly available.
 \end{abstract}
 
 % ================================================================
